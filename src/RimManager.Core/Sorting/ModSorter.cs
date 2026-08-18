@@ -4,10 +4,12 @@ using RimManager.Core.Domain;
 namespace RimManager.Core.Sorting;
 
 /// <summary>
-/// The deterministic topological sorter (spec §4.4). Priority-Kahn: among nodes
-/// that are free to place, pick by <c>(tier, current position, packageId)</c>.
-/// Tiering dominates (edges violating it are dropped); cycles are detected and
-/// broken deterministically so a complete order is always produced.
+/// The deterministic topological sorter (spec §4.4). Priority-Kahn per tier: among
+/// nodes that are free to place, pick by <c>(tier, current position, packageId)</c>.
+/// Tiering dominates (edges violating it are dropped, and each tier is drained
+/// before the next one opens); cycles are detected and broken deterministically —
+/// and broken BEFORE placement begins, so hard tiering governs a cycle's members
+/// too — so a complete order is always produced.
 /// </summary>
 /// <remarks>
 /// Determinism &amp; idempotence (constraint #6) come from the total-order
@@ -75,19 +77,44 @@ public sealed class ModSorter
             ImmutableDictionary<ModId, Tier> tiers,
             Dictionary<ModId, int> position)
     {
-        // Mutable adjacency + in-degree. Successors kept as a list; removed edges (cycle-breaking) are honoured.
-        var successors = ids.ToDictionary(id => id, _ => new List<ModId>());
-        var indegree = ids.ToDictionary(id => id, _ => 0);
-        var live = new HashSet<(ModId, ModId)>();
-        foreach (var e in edges)
-        {
-            if (live.Add((e.Before, e.After)))
-            {
-                successors[e.Before].Add(e.After);
-                indegree[e.After]++;
-            }
-        }
-
+        // Tier-ordered by CONSTRUCTION — a tier is drained completely before the next one
+        // starts — and cycles are resolved BEFORE anything is placed.
+        //
+        // It used to be tier-ordered only by luck. One global priority-Kahn walk whose
+        // inner drain emptied `ready` before the stall handler ever ran, and a cycle's
+        // members are blocked by definition, so they are never in `ready` at all: the
+        // drain therefore emitted every unblocked mod of EVERY tier first and appended the
+        // tangle at the end. A loadBottom mod (Tier.Bottom, 5) came out ahead of two
+        // Normal mods (4) whose rules contradict each other — which is the one thing hard
+        // tiering exists to prevent, in Tier.cs's own words. Monotonicity was an emergent
+        // property of the comparator on an ACYCLIC graph, and a cycle is exactly the case
+        // where the graph is not acyclic.
+        //
+        // Two facts make the tier split exact rather than an approximation. Both rest on
+        // Sort() having already dropped every edge whose Before sits in a LATER tier than
+        // its After, so every APPLIED edge runs earlier-tier to later-or-equal tier. That
+        // filter is load-bearing here and is pinned by
+        // ModSorterTests.Drops_edges_that_violate_hard_tiering — if it is ever loosened,
+        // this partition will silently IGNORE a backwards cross-tier edge instead of
+        // honouring it, so loosen the filter and this method has to change with it.
+        //
+        //   1. A cross-tier edge is satisfied by the tier order alone, so it constrains
+        //      nothing the partition does not already guarantee and never enters the walk.
+        //      It STAYS in SortResult.AppliedEdges — it IS applied. ModListValidator
+        //      .CheckOrder checks the user's CURRENT order against that array and
+        //      SortResult.Explain builds LoadsAfter/LoadsBefore from it; trimming it there
+        //      to "match" the sort graph would silently stop reporting cross-tier
+        //      violations and strip cross-tier links out of "explain this order".
+        //   2. Every cycle lies wholly inside one tier: v1 -> ... -> vk -> v1 forces
+        //      tier(v1) <= ... <= tier(vk) <= tier(v1), so all of them are equal. Ignoring
+        //      cross-tier edges destroys no cycle, and a per-tier search finds exactly what
+        //      a whole-graph search would.
+        //
+        // Acyclic input comes out byte-identical to the old walk: a tier-T node's live
+        // predecessors are all tier <= T, every tier < T is fully emitted before T's window
+        // opens, so "globally ready" and "ready within this tier" coincide — and the
+        // comparator's tier term is constant inside a group, so it picks the same node at
+        // every step.
         var comparer = Comparer<ModId>.Create((a, b) =>
         {
             int t = ((int)tiers[a]).CompareTo((int)tiers[b]);
@@ -97,89 +124,156 @@ public sealed class ModSorter
             return string.CompareOrdinal(a.Value, b.Value);
         });
 
-        var ready = new SortedSet<ModId>(comparer);
-        foreach (var id in ids)
-        {
-            if (indegree[id] == 0) ready.Add(id);
-        }
-
         var order = ImmutableArray.CreateBuilder<ModId>(ids.Length);
-        var emitted = new HashSet<ModId>();
         var cycles = ImmutableArray.CreateBuilder<CycleReport>();
         var broken = ImmutableArray.CreateBuilder<BrokenEdge>();
 
-        while (emitted.Count < ids.Length)
+        // GroupBy keeps input order inside a group and OrderBy is stable over distinct
+        // integer keys, so group order and membership order are decided by `ids` alone.
+        // Nothing below iterates a hash-ordered collection into the output —
+        // ModId.GetHashCode is randomised per process.
+        foreach (var group in ids.GroupBy(id => (int)tiers[id]).OrderBy(g => g.Key))
         {
+            var members = group.ToList();
+            var inTier = members.ToHashSet();
+
+            var successors = members.ToDictionary(id => id, _ => new List<ModId>());
+            var live = new HashSet<(ModId, ModId)>();
+            foreach (var e in edges)
+            {
+                if (!inTier.Contains(e.Before) || !inTier.Contains(e.After)) continue;   // cross-tier: already implied
+                if (live.Add((e.Before, e.After))) successors[e.Before].Add(e.After);
+            }
+
+            // Sorted once, here, rather than inside every DFS visit. Kahn does not care
+            // about successor order — readiness is decided by in-degree and placement by
+            // the comparator — but the cycle search needs a fixed one to stay deterministic.
+            foreach (var n in members)
+            {
+                successors[n].Sort(static (a, b) => string.CompareOrdinal(a.Value, b.Value));
+            }
+
+            // Phase 1: make the tier acyclic BEFORE anything is placed. Breaking on a Kahn
+            // stall meant the walk had already emitted every unconstrained mod, so a cycle's
+            // members were swept to the end of the list instead of competing for position
+            // like everyone else — the same defect as above, visible even in a single-tier
+            // list. A cycle is a property of the graph, not of how far the walk happened to
+            // get, and finding it before placement also makes the reported cycle (and so the
+            // edge that gives way) independent of the current positions.
+            //
+            // Terminates: each pass removes one edge from a finite set.
+            while (FindCycle(members, successors, live) is { } cyclePath)
+            {
+                var edge = ChooseEdgeToBreak(cyclePath, edges, position);
+
+                cycles.Add(new CycleReport([.. cyclePath]));
+                broken.Add(new BrokenEdge(edge, [.. cyclePath]));
+
+                live.Remove((edge.Before, edge.After));
+            }
+
+            // Phase 2: priority-Kahn over a subgraph that is now acyclic, so it cannot
+            // stall. The outer retry loop and the `emitted` set went with the stall handler
+            // — on a DAG a node's in-degree reaches zero exactly once, and never after it
+            // has been emitted.
+            var indegree = members.ToDictionary(id => id, _ => 0);
+            foreach (var n in members)
+            {
+                foreach (var succ in successors[n])
+                {
+                    if (live.Contains((n, succ))) indegree[succ]++;
+                }
+            }
+
+            var ready = new SortedSet<ModId>(comparer);
+            foreach (var id in members)
+            {
+                if (indegree[id] == 0) ready.Add(id);
+            }
+
+            int placed = 0;
             while (ready.Count > 0)
             {
                 var n = ready.Min;
                 ready.Remove(n);
                 order.Add(n);
-                emitted.Add(n);
+                placed++;
 
                 foreach (var succ in successors[n])
                 {
                     if (!live.Contains((n, succ))) continue;
-                    if (--indegree[succ] == 0 && !emitted.Contains(succ)) ready.Add(succ);
+                    if (--indegree[succ] == 0) ready.Add(succ);
                 }
             }
 
-            if (emitted.Count == ids.Length) break;
-
-            // Stall → a cycle remains among the un-emitted nodes. Break it deterministically.
-            var cyclePath = FindCycle(ids, emitted, successors, live);
-            var edge = ChooseEdgeToBreak(cyclePath, edges, position);
-
-            cycles.Add(new CycleReport([.. cyclePath]));
-            broken.Add(new BrokenEdge(edge, [.. cyclePath]));
-
-            live.Remove((edge.Before, edge.After));
-            if (--indegree[edge.After] == 0 && !emitted.Contains(edge.After)) ready.Add(edge.After);
+            // Phase 1 guarantees placed == members.Count. Kept anyway: the output being a
+            // permutation of the input is load-bearing everywhere downstream, and a mod
+            // silently missing from ModsConfig.xml is a far worse failure than an odd
+            // position.
+            if (placed != members.Count)
+            {
+                foreach (var id in members.Where(id => indegree[id] > 0).OrderBy(id => id, comparer))
+                {
+                    order.Add(id);
+                }
+            }
         }
 
         return (order.ToImmutable(), cycles.ToImmutable(), broken.ToImmutable());
     }
 
-    /// <summary>Deterministic DFS over the remaining subgraph; returns the node path of the first cycle found.</summary>
-    private static List<ModId> FindCycle(
-        ImmutableArray<ModId> ids, HashSet<ModId> emitted,
-        Dictionary<ModId, List<ModId>> successors, HashSet<(ModId, ModId)> live)
+    /// <summary>
+    /// Deterministic DFS over one tier's live subgraph; returns the node path of the first
+    /// cycle found, or <c>null</c> when the subgraph is acyclic.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Start order is by packageId — never by position, never by hash — so the same graph
+    /// always yields the same cycle, which is half of what keeps the broken edge stable
+    /// across re-sorts. It no longer takes an <c>emitted</c> set: it now runs before
+    /// anything is placed, so the cycle it names is a function of the graph rather than of
+    /// how far the walk had got.
+    /// </para>
+    /// <para>
+    /// Returning <c>null</c> rather than the old single-node <c>[remaining[0]]</c> fallback
+    /// removes a latent throw: a one-node "cycle" has no closing edge, so
+    /// <see cref="ChooseEdgeToBreak"/>'s trailing <c>First()</c> would have thrown on an
+    /// empty sequence. Every path returned here closes on a real traversed back-edge.
+    /// </para>
+    /// <para>
+    /// The finished-node guard on the start loop matters now that this runs over a whole
+    /// tier rather than a small stalled remnant — without it a node reachable by several
+    /// paths is re-entered and re-walked from scratch on every start.
+    /// </para>
+    /// </remarks>
+    private static List<ModId>? FindCycle(
+        List<ModId> members,
+        Dictionary<ModId, List<ModId>> successors,
+        HashSet<(ModId, ModId)> live)
     {
-        var remaining = ids.Where(id => !emitted.Contains(id)).OrderBy(id => id.Value, StringComparer.Ordinal).ToList();
-        var state = new Dictionary<ModId, int>(); // 0=unvisited,1=on-stack,2=done
+        var state = new Dictionary<ModId, int>(members.Count);   // 0 = unvisited, 1 = on-stack, 2 = done
         var stack = new List<ModId>();
 
-        foreach (var start in remaining)
+        foreach (var start in members.OrderBy(id => id.Value, StringComparer.Ordinal))
         {
-            var cycle = Dfs(start);
-            if (cycle is not null) return cycle;
+            if (state.GetValueOrDefault(start) != 0) continue;
+            if (Dfs(start) is { } cycle) return cycle;
         }
 
-        // Should be unreachable when a stall occurred, but stay total.
-        return [remaining[0]];
+        return null;
 
         List<ModId>? Dfs(ModId node)
         {
             state[node] = 1;
             stack.Add(node);
 
-            foreach (var succ in successors[node]
-                         .Where(s => !emitted.Contains(s) && live.Contains((node, s)))
-                         .OrderBy(s => s.Value, StringComparer.Ordinal))
+            foreach (var succ in successors[node])
             {
-                var s = state.GetValueOrDefault(succ);
-                if (s == 1)
-                {
-                    // Back-edge: extract the cycle from the stack.
-                    int idx = stack.IndexOf(succ);
-                    return stack.Skip(idx).ToList();
-                }
+                if (!live.Contains((node, succ))) continue;
 
-                if (s == 0)
-                {
-                    var found = Dfs(succ);
-                    if (found is not null) return found;
-                }
+                var s = state.GetValueOrDefault(succ);
+                if (s == 1) return [.. stack.Skip(stack.IndexOf(succ))];   // back-edge: the cycle
+                if (s == 0 && Dfs(succ) is { } found) return found;
             }
 
             stack.RemoveAt(stack.Count - 1);

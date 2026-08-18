@@ -92,4 +92,49 @@ public sealed class ModSorterPropertyTests
         var tierSequence = result.Order.Select(id => (int)result.Tiers[id]).ToList();
         tierSequence.Should().BeInAscendingOrder("tiers must never go backwards in the output");
     }
+    /// <summary>
+    /// The monotonicity property above, extended to graphs that really do contain
+    /// contradictions — the case it was never exercised on, and the case it used to fail.
+    /// Half the mods declare they load before the game (PreCore), the rest are Normal, and
+    /// both halves are given a guaranteed two-node contradiction inside their own tier so
+    /// the tier filter cannot drop either one.
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(7)]
+    [InlineData(42)]
+    [InlineData(2026)]
+    public void Output_tiers_stay_monotonic_when_the_graph_has_cycles(int seed)
+    {
+        var rng = new Random(seed);
+        var ids = Enumerable.Range(0, 30).Select(i => $"mod.{i:D3}").ToList();
+
+        // Even index -> PreCore, odd -> Normal.
+        var mods = ids
+            .Select((id, i) => i % 2 == 0 ? Mod(id, loadBefore: ["ludeon.rimworld"]) : Mod(id))
+            .OrderBy(_ => rng.Next())
+            .ToList();
+
+        var edges = new List<(string, string)>();
+        for (int i = 0; i < ids.Count; i++)
+        {
+            for (int j = i + 1; j < ids.Count; j++)
+            {
+                if (rng.NextDouble() < 0.08) edges.Add((ids[i], ids[j]));
+            }
+        }
+
+        edges.Add((ids[0], ids[2])); edges.Add((ids[2], ids[0]));   // PreCore contradiction
+        edges.Add((ids[1], ids[3])); edges.Add((ids[3], ids[1]));   // Normal contradiction
+
+        var rules = Edges([.. edges]);
+        var result = Sorter.Sort(mods, rules);
+
+        result.HasCycles.Should().BeTrue("both contradictions are within a tier, so neither is dropped");
+        Order(result).Should().BeEquivalentTo(ids, "the output is still a permutation of the input");
+        result.Order.Select(id => (int)result.Tiers[id]).Should()
+            .BeInAscendingOrder("tiers dominate rules even when a cycle has to be broken");
+        Order(Sorter.Sort(mods, rules)).Should().Equal(Order(result), "and it is deterministic");
+    }
+
 }

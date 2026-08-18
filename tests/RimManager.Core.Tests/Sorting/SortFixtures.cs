@@ -51,4 +51,21 @@ internal static class SortFixtures
     public static RuleSet NoRules() => Edges();
 
     public static List<string> Order(SortResult r) => r.Order.Select(id => id.Value).ToList();
+    /// <summary>
+    /// Plain About-level edges plus a <c>loadBottom</c> tier hint, so a cycle among
+    /// Normal-tier mods can be tested against a mod that must load after all of them.
+    /// </summary>
+    public static RuleSet EdgesWithBottom(string bottom, params (string before, string after)[] edges)
+    {
+        var built = edges.Select(e => new OrderingEdge(
+            ModId.From(e.before), ModId.From(e.after),
+            new RuleProvenance(RuleSource.About, RuleType.LoadAfter))).ToImmutableArray();
+
+        var id = ModId.From(bottom);
+        return new RuleSet(built,
+            ImmutableDictionary<ModId, RuleProvenance>.Empty,
+            ImmutableDictionary<ModId, RuleProvenance>.Empty.Add(
+                id, new RuleProvenance(RuleSource.Community, RuleType.LoadBottom, id)));
+    }
+
 }
