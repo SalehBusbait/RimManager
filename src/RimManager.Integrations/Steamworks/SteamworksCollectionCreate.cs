@@ -60,7 +60,7 @@ public static class SteamworksCollectionCreate
             children.Add(id);
         }
 
-        var library = FindSteamApiLibrary(gameDirectory);
+        var library = SteamApiLibrary.Find(gameDirectory);
         if (library is null) return NoSteamApiLibrary;
 
         Api api;
@@ -72,6 +72,15 @@ public static class SteamworksCollectionCreate
         {
             Console.Out.WriteLine($"missing-export={ex.Message}");
             return MissingExport;
+        }
+        // A file that is not a loadable library for this platform reads as "this install
+        // has no Steamworks library", not as a crash — the exporter already has a sentence
+        // for that exit code, and an unhandled exception here would replace it with a
+        // number.
+        catch (Exception ex) when (ex is DllNotFoundException or BadImageFormatException)
+        {
+            Console.Out.WriteLine($"load-failed={ex.Message}");
+            return NoSteamApiLibrary;
         }
 
         if (!api.Init(appId)) return ClientUnreachable;
@@ -136,22 +145,6 @@ public static class SteamworksCollectionCreate
         finally
         {
             api.Shutdown();
-        }
-    }
-
-    private static string? FindSteamApiLibrary(string gameDirectory)
-    {
-        var name = OperatingSystem.IsWindows() ? "steam_api64.dll"
-            : OperatingSystem.IsMacOS() ? "libsteam_api.dylib"
-            : "libsteam_api.so";
-        try
-        {
-            return Directory.EnumerateFiles(gameDirectory, name, SearchOption.AllDirectories)
-                .FirstOrDefault();
-        }
-        catch (IOException)
-        {
-            return null;
         }
     }
 

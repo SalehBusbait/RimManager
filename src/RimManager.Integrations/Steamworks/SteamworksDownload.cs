@@ -76,10 +76,23 @@ public static class SteamworksDownload
             ids.Add(id);
         }
 
-        var library = FindSteamApiLibrary(gameDirectory);
+        var library = SteamApiLibrary.Find(gameDirectory);
         if (library is null) return NoSteamApiLibrary;
 
-        var api = SteamApi.Load(library);
+        // A file that is not a loadable library for this platform reads as "this install
+        // has no Steamworks library", not as a crash: an unhandled exception here is what
+        // turns a friendly message into "helper failed (exit N)".
+        SteamApi api;
+        try
+        {
+            api = SteamApi.Load(library);
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or BadImageFormatException)
+        {
+            Console.Out.WriteLine($"load-failed={ex.Message}");
+            return NoSteamApiLibrary;
+        }
+
         if (!api.Init(appId)) return ClientUnreachable;
 
         var refused = false;
@@ -146,27 +159,6 @@ public static class SteamworksDownload
         if ((state & ~known) != 0) names.Add($"unknown:0x{state & ~known:x}");
 
         return string.Join("|", names);
-    }
-
-    /// <summary>
-    /// The game dir is searched rather than a path assumed, because Unity has moved
-    /// its plugin folder between versions (<c>Plugins/</c> vs <c>Plugins/x86_64/</c>).
-    /// </summary>
-    private static string? FindSteamApiLibrary(string gameDirectory)
-    {
-        var name = OperatingSystem.IsWindows() ? "steam_api64.dll"
-            : OperatingSystem.IsMacOS() ? "libsteam_api.dylib"
-            : "libsteam_api.so";
-
-        try
-        {
-            return Directory.EnumerateFiles(gameDirectory, name, SearchOption.AllDirectories)
-                .FirstOrDefault();
-        }
-        catch (IOException)
-        {
-            return null;
-        }
     }
 
     /// <summary>
