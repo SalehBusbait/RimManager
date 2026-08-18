@@ -3,10 +3,16 @@ using System.Collections.Immutable;
 namespace RimManager.Core.Github;
 
 /// <summary>What the update check concluded: the release worth offering, and how.</summary>
+/// <param name="Checksums">
+/// The release's <c>SHA256SUMS.txt</c>, when it publishes one. Null for every release up
+/// to beta.3, which predate it — a missing sums file downgrades the installer check to
+/// size alone rather than blocking the update.
+/// </param>
 public sealed record AppUpdateAdvice(
     GitHubRelease Release,
     string Version,
-    GitHubReleaseAsset? Installer)
+    GitHubReleaseAsset? Installer,
+    GitHubReleaseAsset? Checksums = null)
 {
     /// <summary>The release page, for platforms with no installer to run.</summary>
     public string? PageUrl => Release.HtmlUrl;
@@ -52,7 +58,8 @@ public static class AppUpdateAdvisor
             if (SemVer.Compare(candidate.Value, current.Value) <= 0) continue;
             if (best is not null && SemVer.Compare(candidate.Value, bestVersion) <= 0) continue;
 
-            best = new AppUpdateAdvice(release, tag, FindInstaller(release));
+            best = new AppUpdateAdvice(
+                release, tag, FindInstaller(release), FindChecksums(release));
             bestVersion = candidate.Value;
         }
 
@@ -64,6 +71,11 @@ public static class AppUpdateAdvisor
         release.Assets.FirstOrDefault(a =>
             a.Name.StartsWith("RimManager-Setup-", StringComparison.OrdinalIgnoreCase)
             && a.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The checksums manifest the release workflow uploads beside the binaries.</summary>
+    private static GitHubReleaseAsset? FindChecksums(GitHubRelease release) =>
+        release.Assets.FirstOrDefault(a =>
+            a.Name.Equals("SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// The slice of SemVer this app actually publishes: <c>major.minor.patch</c> with an

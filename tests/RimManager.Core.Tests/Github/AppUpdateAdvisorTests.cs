@@ -96,6 +96,32 @@ public sealed class AppUpdateAdvisorTests
     }
 
     [Fact]
+    public void The_checksums_asset_is_carried_alongside_the_installer()
+    {
+        var advice = AppUpdateAdvisor.Advise("1.0.0-beta.2", [
+            Release("v1.0.0-beta.3", prerelease: true,
+                assets: ["RimManager-Setup-1.0.0-beta.3.exe", "SHA256SUMS.txt"]),
+        ]);
+
+        advice!.Checksums!.Name.Should().Be("SHA256SUMS.txt",
+            "the installer is verified against the sums file published beside it");
+    }
+
+    [Fact]
+    public void A_release_published_before_checksums_existed_still_advises()
+    {
+        var advice = AppUpdateAdvisor.Advise("1.0.0-beta.2", [
+            Release("v1.0.0-beta.3", prerelease: true,
+                assets: ["RimManager-Setup-1.0.0-beta.3.exe"]),
+        ]);
+
+        advice!.Installer.Should().NotBeNull();
+        advice.Checksums.Should().BeNull(
+            "every release up to beta.3 predates the sums file — a missing one downgrades "
+            + "to the size check, it does not block updating");
+    }
+
+    [Fact]
     public void Garbage_versions_advise_nothing_rather_than_throwing()
     {
         AppUpdateAdvisor.Advise(null, [Release("v1.0.0")]).Should().BeNull();

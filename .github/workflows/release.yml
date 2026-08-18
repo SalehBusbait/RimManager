@@ -224,6 +224,22 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # Every asset's SHA-256, published as an asset of its own. The in-app updater
+      # reads this file and refuses to run an installer whose bytes disagree with it
+      # (ReleaseDownloadPolicy). Worth being clear about what that is worth: the
+      # manifest travels with the thing it describes, so it proves the download
+      # arrived intact, NOT that the release is authentic — that needs a signing
+      # certificate this project does not have. It also lets anyone verify a download
+      # by hand, which is the usual reason to publish one.
+      - name: Checksum the assets
+        run: |
+          set -euo pipefail
+          cd dist
+          # The glob is expanded before the file exists, so it never hashes itself.
+          sha256sum * > ../SHA256SUMS.txt
+          mv ../SHA256SUMS.txt .
+          cat SHA256SUMS.txt
+
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
