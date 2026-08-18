@@ -52,6 +52,14 @@ public sealed class ModListValidator
     /// see the SAME effective rule set the sorter sees: without this, a rule the user
     /// switched off keeps warning, and a rule they wrote never does.
     /// </param>
+    /// <param name="suppressions">
+    /// The modlist's pinned "drop this edge" decisions — the fourth rule source, and the
+    /// last to reach this method. The sorter has always honoured them; the validator
+    /// re-sorted without them and then reported the dropped edge as a violation, which no
+    /// amount of sorting or dragging could clear because the real sorter goes on dropping
+    /// it. Same invariant as <paramref name="overrides"/>: the validator must see the
+    /// rule set the sorter sees.
+    /// </param>
     public ValidationReport Validate(
         IReadOnlyList<Mod> activeInOrder,
         IReadOnlyCollection<ModId> knownExpansions,
@@ -60,7 +68,8 @@ public sealed class ModListValidator
         IReadOnlyList<Mod>? inactive = null,
         KnownGoodDatabase? knownGood = null,
         ImmutableArray<ModReplacement> replacements = default,
-        RuleOverrides? overrides = null)
+        RuleOverrides? overrides = null,
+        EdgeSuppressions? suppressions = null)
     {
         var issues = ImmutableArray.CreateBuilder<ValidationIssue>();
         var activeSet = activeInOrder.Select(m => m.PackageId).ToHashSet();
@@ -75,7 +84,7 @@ public sealed class ModListValidator
         // Relational: the active list only.
         CheckDependenciesAndDlc(activeInOrder, activeSet, known, installedInactive, issues);
         CheckIncompatibilities(activeInOrder, activeSet, issues);
-        CheckOrder(activeInOrder, community, overrides, issues);
+        CheckOrder(activeInOrder, community, overrides, suppressions, issues);
 
         // Intrinsic: every installed mod, loaded or not.
         CheckVersions(activeInOrder, gameMajorMinor, knownGood, issues);
@@ -151,17 +160,30 @@ public sealed class ModListValidator
 
     private static void CheckOrder(
         IReadOnlyList<Mod> active, LoadOrderRules? community, RuleOverrides? overrides,
-        ImmutableArray<ValidationIssue>.Builder issues)
+        EdgeSuppressions? suppressions, ImmutableArray<ValidationIssue>.Builder issues)
     {
         var position = new Dictionary<ModId, int>(active.Count);
         for (int i = 0; i < active.Count; i++) position[active[i].PackageId] = i;
 
         var ruleSet = RuleGraphBuilder.Build(active, community, overrides: overrides);
-        var sorted = new ModSorter().Sort(active, ruleSet);
+        var sorted = new ModSorter().Sort(active, ruleSet, suppressions);
+
+        // Edges the sort had to sever to break a cycle. They are still in AppliedEdges —
+        // the array is not adjusted after the fact — but the order this very sort produced
+        // violates them by construction, and so does every other order: that is what a
+        // cycle IS. Reporting them here put a second, unclearable warning beside the cycle
+        // warning for the same edge, which "Fix all" reproduced on every run and dragging
+        // could only move to the cycle's other edge. The cycle warning is the true one, and
+        // it already names the edge that gave way.
+        var broken = sorted.BrokenEdges.IsDefaultOrEmpty
+            ? []
+            : sorted.BrokenEdges.Select(b => b.Edge).ToHashSet();
 
         // Applied edges: the rule holds, so being out of order is a violation to fix.
         foreach (var edge in sorted.AppliedEdges)
         {
+            if (broken.Contains(edge)) continue;
+
             if (position[edge.Before] > position[edge.After])
             {
                 // The rule and nothing else. The provenance used to be in the sentence

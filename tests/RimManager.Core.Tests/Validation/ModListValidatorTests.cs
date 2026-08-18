@@ -108,6 +108,87 @@ public sealed class ModListValidatorTests
     }
 
     /// <summary>
+    /// A cycle is a normal condition here — the sorter detects one, breaks it
+    /// deterministically and reports which edge gave way. The broken edge stays in
+    /// <c>AppliedEdges</c>, though, so the order-check saw a rule the resulting order
+    /// violates BY CONSTRUCTION and raised OrderViolated on it: a warning sitting beside
+    /// the cycle warning for the same edge, that sorting reproduces and dragging can only
+    /// move to the cycle's other edge. The same "a warning the user cannot clear by any
+    /// means" the tier-override branch below was rewritten to avoid.
+    /// </summary>
+    [Fact]
+    public void An_edge_the_sorter_broke_to_clear_a_cycle_is_not_also_an_order_violation()
+    {
+        // a → b → a: contradicting declarations, which RuleGraphBuilder keeps on purpose.
+        var active = new[] { Mod("a.mod", loadBefore: ["b.mod"]), Mod("b.mod", loadBefore: ["a.mod"]) };
+
+        var report = Validator.Validate(active, NoExpansions, "1.6");
+
+        report.Issues.Should().NotContain(i => i.Code == IssueCodes.OrderViolated,
+            "one of the two edges must lose for the cycle to break, and no order the user "
+            + "can reach satisfies both");
+    }
+
+    /// <summary>
+    /// The other half of the one above, so nobody restores the duplicate believing the
+    /// cycle went unreported: the dock's CYCLES row is built by <c>WarningsPresenter</c>
+    /// straight from <c>SortResult.BrokenEdges</c>, never from a validator issue. The
+    /// sorter still detects the cycle and still names the edge it dropped — the validator
+    /// was only ever saying it a second time, in words no order could satisfy.
+    /// </summary>
+    [Fact]
+    public void The_cycle_itself_is_still_detected_and_names_its_dropped_edge()
+    {
+        var active = new[] { Mod("a.mod", loadBefore: ["b.mod"]), Mod("b.mod", loadBefore: ["a.mod"]) };
+
+        var sorted = new ModSorter().Sort(active, RuleGraphBuilder.Build(active, community: null));
+
+        sorted.Cycles.Should().NotBeEmpty("the cycle is real and must still be surfaced");
+        sorted.BrokenEdges.Should().ContainSingle(
+            "the dock's cycle row is built from the edge that gave way");
+    }
+
+    /// <summary>
+    /// The user's own "Drop a different edge…" decision, pinned on the modlist. The live
+    /// sort honours it; the validator could not see it at all, so it re-sorted without the
+    /// suppression and reported the dropped edge as a violation — of the very rule the
+    /// user had just chosen to drop, and unclearable because the real sorter goes on
+    /// honouring the choice.
+    /// </summary>
+    [Fact]
+    public void An_edge_the_user_suppressed_is_not_reported_as_a_violation()
+    {
+        var active = new[] { Mod("b.mod"), Mod("a.mod", loadBefore: ["b.mod"]) };
+        var suppressions = EdgeSuppressions.Empty.With(ModId.From("a.mod"), ModId.From("b.mod"));
+
+        var report = Validator.Validate(
+            active, NoExpansions, "1.6", suppressions: suppressions);
+
+        report.Issues.Should().NotContain(i => i.Code == IssueCodes.OrderViolated,
+            "the sorter drops this edge on every run, so the order can never satisfy it");
+    }
+
+    /// <summary>The suppression is a scalpel: every other rule keeps its warning.</summary>
+    [Fact]
+    public void Suppressing_one_edge_leaves_other_violations_reported()
+    {
+        var active = new[]
+        {
+            Mod("b.mod"),
+            Mod("a.mod", loadBefore: ["b.mod"]),
+            Mod("d.mod"),
+            Mod("c.mod", loadBefore: ["d.mod"]),
+        };
+        var suppressions = EdgeSuppressions.Empty.With(ModId.From("a.mod"), ModId.From("b.mod"));
+
+        var report = Validator.Validate(
+            active, NoExpansions, "1.6", suppressions: suppressions);
+
+        report.Issues.Should().ContainSingle(i =>
+            i.Code == IssueCodes.OrderViolated && i.Subject == ModId.From("c.mod"));
+    }
+
+    /// <summary>
     /// The validator sees the same effective rules the sorter does. A community rule
     /// the user disabled must stop warning — a warning about a rule you switched off
     /// is the editor telling you it ignored you.
