@@ -98,4 +98,32 @@ public sealed class HubFailureReportingTests
             "_launchAfterWrite is reset in a finally: a throw used to skip the reset and "
             + "leave the flag armed, so the next ordinary apply launched the game by itself");
     }
+
+    /// <summary>
+    /// The save the user cannot see fail.
+    /// <para>
+    /// Mod info persists a note on LostFocus and a favourite on every flip through a void
+    /// callback, so the save is unavoidably fire-and-forget — but it was a bare
+    /// <c>_ = _metadata?.SetMetadataAsync(...)</c>, which discards the task and every
+    /// exception with it. A locked or ACL-denied modmeta.json dropped the note the user
+    /// had just typed while the pane went on showing it: no status line, nothing in the
+    /// diagnostics bundle, and no way to tell a failed save from one that never ran.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void The_mod_info_metadata_save_reports_its_own_failure()
+    {
+        RepoPaths.HubMember("public void SelectMod(Mod mod)")
+            .Should().NotContain("_ = _metadata",
+                "a discarded repository task throws into a void — route the pane's save "
+                + "through a method that catches, logs and says so");
+
+        var save = RepoPaths.HubMember(
+            "private async Task SaveDetailMetadataAsync(ModId packageId, ModMetadata updated)");
+
+        save.Should().Contain("catch",
+            "nothing awaits this save, so it has to swallow deliberately rather than by accident");
+        save.Should().Contain("StatusText", "the user is told");
+        save.Should().Contain("_log.", "and so is the log — the pairing HubFailureReportingTests exists for");
+    }
 }

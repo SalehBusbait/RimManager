@@ -251,6 +251,13 @@ public static class WarningsPresenter
     /// know what will happen before clicking, in a 60px column. All three verbs are
     /// WIRED (the hub's RunWarningFix): Find opens a Workshop search, Activate moves
     /// the inactive dependency into the order, Review reveals the affected rows.
+    /// <para>
+    /// Three is the WHOLE vocabulary, including the one the duplicates loop below emits:
+    /// every verb any row can render must have a <c>case</c> in RunWarningFix and an arm
+    /// in <see cref="FixTipFor"/>, which WarningsWiringTests pins. A fourth verb with
+    /// neither still renders a real, enabled button — "Compare" did, and its click did
+    /// nothing at all while its tooltip came up empty.
+    /// </para>
     /// </summary>
     private static string FixFor(string code) => code switch
     {
@@ -374,7 +381,17 @@ public static class WarningsPresenter
                 string.Empty,
                 NameOf(warning.Subject, modNames),
                 CategoryFor(WarningGroup.Duplicates),
-                "Compare",
+
+                // "Review", never the "Compare" this shipped with. Compare had no case
+                // in the hub's RunWarningFix and no arm in FixTipFor, so it rendered an
+                // enabled button that swallowed the click under an empty tooltip — and
+                // it cannot be wired: ModScanner.Dedupe DISCARDS the losing Mod, leaving
+                // the beaten folder's path as prose inside ModWarning.Message, while the
+                // two comparison surfaces we have (ModConflictsViewModel, XmlDiffViewModel)
+                // read the analyzer's providers, which only ever holds mods that loaded.
+                // Review reveals the folder that won, which is the question a duplicate
+                // actually raises, and the hub already implements it.
+                "Review",
                 warning.Subject));
         }
 

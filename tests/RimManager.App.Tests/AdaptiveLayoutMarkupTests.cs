@@ -157,6 +157,34 @@ public sealed class AdaptiveLayoutMarkupTests
             "one legend per list — the active pane's, and the inactive pane's sortable one");
     }
 
+    /// <summary>
+    /// The four filter chips are MOVED into the "Filters N ▾" flyout at 1150px, so from
+    /// that width down the button is the only way to reach — or even see — the tag filter,
+    /// Warnings-only, Favourites and Untagged. The segmented breakpoint then hid the
+    /// button, taking the whole filter surface off the window with it: rows stayed hidden,
+    /// nothing said why, and the ⋯ overflow carries no filter route (its own comment says
+    /// so). This is reachable without a small monitor — the breakpoints run off layout
+    /// width, so 150% UI scale on the default window lands below 900.
+    /// <para>
+    /// The design's budget for this width was four controls, and it named ⋯ as the filters'
+    /// new home. Until something actually carries them there, a filter the user can neither
+    /// see nor lift is the worse of the two costs.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void The_filters_button_is_visible_whenever_the_chips_live_inside_it()
+    {
+        var code = File.ReadAllText(
+            Path.Combine(RepoPaths.AppProject, "Views", "Shell", "ToolbarView.axaml.cs"));
+
+        var call = Regex.Match(code, @"Show\(""FilterCollapse"",\s*(?<condition>[^)]*)\)");
+
+        call.Success.Should().BeTrue("the toolbar still decides this button's visibility");
+        call.Groups["condition"].Value.Trim().Should().Be("_collapsed",
+            "visible exactly when the chips are inside its flyout — gating it on width as "
+            + "well is what left the filters unreachable below 900px");
+    }
+
     /// <summary>The first ColumnDefinitions block after a marker.</summary>
     private static string Section(string markup, string after)
     {

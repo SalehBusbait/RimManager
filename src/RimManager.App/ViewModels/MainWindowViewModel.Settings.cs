@@ -359,12 +359,15 @@ public sealed partial class MainWindowViewModel
     private void ApplyAndLaunch()
     {
         _launchAfterWrite = true;
-        RequestApplyCommand.Execute(null);
 
         // Apply is an inline bar, never a modal (#4), so this does not launch here — it
-        // arms the intent and the bar's Write carries it out. If the user cancels the
-        // bar, or blocking warnings stop it, the game must not start.
-        if (!Commit.IsVisible) _launchAfterWrite = false;
+        // arms the intent and the write carries it out. Whether a write is coming is
+        // RequestApply's answer to give: asking the BAR whether it is visible got both
+        // interesting cases backwards. A routine apply raises no bar, so the flag was
+        // disarmed while the (unawaited) write was still in flight and ⌘↵ never launched
+        // at all; a refusal raises the bar in its blocked state, so the flag stayed armed
+        // and the next ordinary Apply started the game nobody had asked for.
+        if (RequestApplyCore() is ApplyRequest.Declined) _launchAfterWrite = false;
     }
 
     /// <summary>Set by ⌘↵, cleared the moment the write finishes or the bar goes away.</summary>

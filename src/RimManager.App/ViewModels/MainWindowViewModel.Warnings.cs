@@ -99,7 +99,12 @@ public sealed partial class MainWindowViewModel
             // The rule editor's output rides every validation the same way it rides
             // every sort: a rule the user disabled must stop warning, and one they
             // wrote must start.
-            overrides: _ruleOverrides);
+            overrides: _ruleOverrides,
+            // And the fourth source, for the same reason: every Sort call in the hub
+            // passes the modlist's suppressions, so a validation that omits them judges
+            // a different rule set than the one the order was built from — and warns
+            // about the edge the user themselves chose to drop.
+            suppressions: SelectedModlist?.Suppressions);
 
         Warnings.Clear();
         foreach (var issue in report.Issues) Warnings.Add(issue);
@@ -754,7 +759,9 @@ public sealed partial class MainWindowViewModel
         ImmutableDictionary<ModId, ImmutableHashSet<string>>.Empty;
 
     /// <summary>The Favourites pseudo-tag's data, built in the same pass as
-    /// <see cref="_tagsByMod"/> from the same metadata records (O14).</summary>
+    /// <see cref="_tagsByMod"/> from the same metadata records (O14) — and rebuilt on its
+    /// own by <see cref="RefreshFavourites"/>, because a favourite moves without a tag
+    /// moving and for a long time nothing on those paths rebuilt this at all.</summary>
     private ImmutableHashSet<ModId> _favouriteIds = [];
 
     /// <summary>Rebuilds the Tags ▾ rows after a scan or a tag edit. Ticked tags survive
@@ -816,6 +823,47 @@ public sealed partial class MainWindowViewModel
         var nowSelected = AllTags.Where(t => t.IsSelected).Select(t => t.Id)
             .ToImmutableHashSet(StringComparer.Ordinal);
         if (!wasSelected.SetEquals(nowSelected)) ApplyFilter();
+    }
+
+    /// <summary>
+    /// Rebuilds <see cref="_favouriteIds"/> alone, for the paths that move a favourite
+    /// without touching a tag: <c>ToggleFavouriteAsync</c> (context menu, Ctrl+D) and the
+    /// info pane's star.
+    /// <para>
+    /// The cache was assigned ONLY inside <see cref="RefreshTagFilters"/>, which none of
+    /// those paths call — so the file was right and the set was a click behind. With the
+    /// Favourites filter on, <c>RowFilter</c> kept matching the pre-click set: the row you
+    /// unfavourited stayed on screen, a freshly favourited one could not appear, and the
+    /// flyout's Favourites count held the old number until an unrelated TAG edit happened
+    /// to rebuild it. The tag paths all end in RefreshTagFilters, which is exactly why
+    /// only the favourite ones ever showed the bug.
+    /// </para>
+    /// <para>
+    /// Deliberately NOT folded into RefreshTagFilters: that method reads both facts from
+    /// one pass on purpose, and calling it from here would rebuild every tag row and every
+    /// tag count to answer a question about a single bit.
+    /// </para>
+    /// </summary>
+    private void RefreshFavourites()
+    {
+        var favourites = ImmutableHashSet.CreateBuilder<ModId>();
+
+        if (_metadata is not null)
+        {
+            foreach (var (key, meta) in _metadata.LoadModMetadata().Entries)
+            {
+                if (meta.Favorite) favourites.Add(ModId.From(key));
+            }
+        }
+
+        _favouriteIds = favourites.ToImmutable();
+        OnPropertyChanged(nameof(FavouriteCount));
+
+        // Filtering HIDES rows and never rebuilds the collection, so a row whose
+        // favourite bit just changed goes on being visible (or invisible) until the
+        // predicate is re-run over it. Only when the pseudo-tag is actually narrowing
+        // the panes: nothing else reads this set, and ApplyFilter walks both lists.
+        if (FavouritesOnly) ApplyFilter();
     }
 
     /// <summary>"214 mods · 6 separators" (1a) — the separator count matters because

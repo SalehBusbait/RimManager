@@ -79,7 +79,11 @@ public sealed record RuleRow(
 public static class RuleEditorPresenter
 {
     /// <summary>
-    /// Every rule touching <paramref name="subject"/>, from its own point of view.
+    /// Every rule touching <paramref name="subject"/>, from its own point of view:
+    /// About.xml read off <paramref name="installed"/>, then <paramref name="merged"/>
+    /// (the community database), then the user's overrides — the merge's own precedence
+    /// order, so one relationship still collapses to one row named by the source that
+    /// governs it.
     /// </summary>
     public static ImmutableArray<RuleRow> RowsFor(
         ModId subject,
@@ -94,6 +98,11 @@ public static class RuleEditorPresenter
         {
             var key = (other, direction);
 
+            // A rule against yourself is not a rule — RuleGraphBuilder drops the same
+            // self-edge before it reaches the graph — and a row for one would name the
+            // selected mod as its own counterpart.
+            if (other == subject) return;
+
             // Precedence decides which row survives, exactly as the merge does: About →
             // community → user. Showing all three would make one relationship look like
             // three rules that might disagree.
@@ -101,6 +110,53 @@ public static class RuleEditorPresenter
 
             var name = installed.TryGetValue(other, out var mod) ? mod.Name : other.Display;
             rows[key] = new RuleRow(other, name, direction, source, comment, disabled);
+        }
+
+        // About.xml, taken from the mods rather than from a parameter. It is not a
+        // LoadOrderRules — it lives on Mod — so no caller COULD pass it, and the editor
+        // duly shipped without it: the one production call site hands the community
+        // database in as `merged`, while RuleGraphBuilder turns every loadAfter,
+        // loadBefore and force* below into an edge the sorter honours. The most common
+        // source of ordering rules on a real install was therefore invisible in the one
+        // window that exists to explain the order, and the whole locked-row design (the
+        // "locked" pill, the precedence note's first clause) was unreachable outside a
+        // test. Derived from a REQUIRED argument on purpose: an optional `about:` here
+        // would be the fifth instance of the forgotten-rule-source shape RuleSourceParity
+        // exists to catch.
+        foreach (var (declaringId, declaring) in installed)
+        {
+            if (declaringId == subject)
+            {
+                // force* is the same edge with a louder claim — RuleGraphBuilder emits
+                // both as one ordering edge — so they collapse into one row here too.
+                foreach (var target in declaring.LoadAfter.Concat(declaring.ForceLoadAfter))
+                {
+                    Add(target, RuleDirection.After, RuleSource.About, null,
+                        overrides.IsDisabled(target, subject));
+                }
+
+                foreach (var target in declaring.LoadBefore.Concat(declaring.ForceLoadBefore))
+                {
+                    Add(target, RuleDirection.Before, RuleSource.About, null,
+                        overrides.IsDisabled(subject, target));
+                }
+
+                continue;
+            }
+
+            // The far side, for the reason the community block below scans it as well:
+            // the rule that moved this mod is very often declared by the other one.
+            if (declaring.LoadAfter.Contains(subject) || declaring.ForceLoadAfter.Contains(subject))
+            {
+                Add(declaringId, RuleDirection.Before, RuleSource.About, null,
+                    overrides.IsDisabled(subject, declaringId));
+            }
+
+            if (declaring.LoadBefore.Contains(subject) || declaring.ForceLoadBefore.Contains(subject))
+            {
+                Add(declaringId, RuleDirection.After, RuleSource.About, null,
+                    overrides.IsDisabled(declaringId, subject));
+            }
         }
 
         if (merged.Rules.TryGetValue(subject, out var declared))

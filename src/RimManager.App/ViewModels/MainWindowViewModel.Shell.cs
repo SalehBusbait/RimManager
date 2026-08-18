@@ -231,12 +231,31 @@ public sealed partial class MainWindowViewModel
 
     public string SegmentInactiveLabel => $"Inactive {InactiveCount}";
 
-    /// <summary>How many rows are selected, for "Sort selection only 3".</summary>
+    /// <summary>
+    /// How many rows each pane has selected. TWO counts, because the two lists keep
+    /// independent selections.
+    /// <para>
+    /// One shared <c>SelectionCount</c> stood here, written by whichever ListBox last
+    /// raised SelectionChanged, and it was drawn as a count of rows in exactly one
+    /// place: the INACTIVE footer's "{0} selected", beside the Activate button that
+    /// moves the inactive list alone. Ten rows picked in the load order made that
+    /// footer claim ten selected over a pane holding none, and Activate then did
+    /// nothing. The Sort flyout's "Sort selection only" count had the same ambiguity
+    /// from the other side, because Sort orders the ACTIVE list.
+    /// </para>
+    /// <para>
+    /// Written by <c>SetActiveSelection</c> / <c>SetInactiveSelection</c> rather than by
+    /// the view's handler, so the count travels with the rows it counts. The
+    /// <c>HasSelection</c> that hung off the shared count went with it: nothing bound
+    /// it, and a pane-agnostic "is anything selected" is the same mistake one step on.
+    /// </para>
+    /// </summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasSelection))]
-    private int _selectionCount;
+    private int _activeSelectionCount;
 
-    public bool HasSelection => SelectionCount > 0;
+    /// <summary>The inactive pane's own count, for the reason above.</summary>
+    [ObservableProperty]
+    private int _inactiveSelectionCount;
 
     // Every gesture comes from the one shortcut table (guide §6), so the window's
     // key bindings, the menu labels and the ⌘/ sheet cannot disagree.
@@ -351,14 +370,25 @@ public sealed partial class MainWindowViewModel
     private static string HiddenText(int hidden, string noun) =>
         hidden == 0 ? string.Empty : $"{Plural.Of(hidden, noun)} hidden.";
 
-    /// <summary>The empty state's own escape hatch: lift everything at once.</summary>
+    /// <summary>
+    /// The empty state's own escape hatch: lift everything at once.
+    /// <para>
+    /// Everything means every term <see cref="IsFiltering"/> counts. It missed
+    /// <c>FavouritesOnly</c>, which was added after this method was written and only
+    /// taught to the tag flyout's own Clear — so the one button offered to a user whose
+    /// pane the Favourites filter had emptied left it exactly as empty. <c>StuckStateTests</c>
+    /// pins the two lists together.
+    /// </para>
+    /// </summary>
     [RelayCommand]
     private void ClearFilters()
     {
         SearchText = string.Empty;
+        SourceFilter = null;
         WarningsOnly = false;
         _suppressTagFilterNotify = true;
         UntaggedOnly = false;
+        FavouritesOnly = false;
         foreach (var tag in AllTags) tag.IsSelected = false;
         _suppressTagFilterNotify = false;
         NotifyTagFilterChanged();
@@ -557,6 +587,9 @@ public sealed partial class MainWindowViewModel
     public void SetInactiveSelection(IReadOnlyList<RowViewModel> rows)
     {
         _inactiveSelection = rows;
+        // The footer's "{0} selected" reports THIS pane, not whichever list raised the
+        // last SelectionChanged: it sits next to Activate, which acts on this one.
+        InactiveSelectionCount = rows.Count;
         // O8: the assign flyout's heading and tri-states are about the SELECTION, so
         // they have to follow it rather than only the info pane's one mod.
         RefreshAssignRows();
@@ -706,17 +739,25 @@ public sealed partial class MainWindowViewModel
     /// </summary>
     private async Task CheckForAppUpdateOnLaunchAsync()
     {
-        var advice = await AppUpdates.CheckAsync();
-        if (advice is null) return;
+        // A failed check is deliberately silent HERE — the launch path never earns the
+        // right to say anything about a network the user did not ask us to use.
+        if (await AppUpdates.CheckAsync() is not { Advice: { } advice }) return;
 
         if (AutoInstallUpdates && advice.Installer is not null && AppUpdates.CanInstallInPlace)
         {
             StatusText = $"Updating to RimManager {advice.Version}…";
-            if (await AppUpdates.DownloadAndRunInstallerAsync(advice))
+
+            var install = await AppUpdates.DownloadAndRunInstallerAsync(advice);
+            if (install.Started)
             {
                 Quit();
                 return;
             }
+
+            // Falling through to the notice below is the right landing: the app is
+            // running and usable, and the user is told an update exists. What must not
+            // happen is the status bar sitting at "Updating…" over a dead download.
+            _log.Warn(LogSubsystem.Ui, $"Auto-install did not run: {install.Failure}");
         }
 
         StatusText = $"RimManager {advice.Version} is available — Help ▸ Check for updates…";
@@ -730,9 +771,16 @@ public sealed partial class MainWindowViewModel
         if (Confirm is null) return;
 
         StatusText = "Checking for updates…";
-        var advice = await AppUpdates.CheckAsync();
+        var check = await AppUpdates.CheckAsync();
 
-        if (advice is null)
+        if (check.Failed)
+        {
+            StatusText = "Could not check for updates — no answer from GitHub. Try again later.";
+            _log.Warn(LogSubsystem.Ui, "Update check failed: GitHub could not be reached.");
+            return;
+        }
+
+        if (check.Advice is not { } advice)
         {
             StatusText = $"You are up to date — RimManager {AppUpdateService.CurrentVersion?.Split('+')[0]}.";
             return;
@@ -756,11 +804,13 @@ public sealed partial class MainWindowViewModel
         if (canInstall)
         {
             StatusText = $"Downloading RimManager {advice.Version}…";
-            var started = await AppUpdates.DownloadAndRunInstallerAsync(
+            var install = await AppUpdates.DownloadAndRunInstallerAsync(
                 advice, new Progress<double>(p =>
                     StatusText = $"Downloading RimManager {advice.Version}… {p:P0}"));
-            if (started) { Quit(); return; }
-            StatusText = "The download did not complete — nothing was changed.";
+            if (install.Started) { Quit(); return; }
+
+            StatusText = $"{install.Failure} Nothing was changed.";
+            _log.Warn(LogSubsystem.Ui, $"Update install failed: {install.Failure}");
         }
         else
         {

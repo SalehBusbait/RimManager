@@ -266,7 +266,7 @@
                           ToolTip.Tip="Move every inactive mod into the load order" />
                   <TextBlock Grid.Column="2" Classes="mono ter" HorizontalAlignment="Right"
                              VerticalAlignment="Center"
-                             Text="{Binding SelectionCount, StringFormat='{}{0} selected'}" />
+                             Text="{Binding InactiveSelectionCount, StringFormat='{}{0} selected'}" />
                 </Grid>
               </Border>
               <Grid>

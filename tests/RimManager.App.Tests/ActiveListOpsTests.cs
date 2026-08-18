@@ -100,6 +100,59 @@ public sealed class ActiveListOpsTests
         ((SeparatorRowViewModel)rows[3]).ModCount.Should().Be(1);
     }
 
+    // --- one answer to "where does this load" --------------------------------
+
+    /// <summary>
+    /// The reported position IS the number the pane paints. The hub's own copy of this
+    /// returned the ROW ordinal, and separators are rows, so the Warnings panel, the
+    /// collection wizard and the conflicts window each put a mod one place lower per
+    /// separator above it than its own row said — both visible at the same time.
+    /// </summary>
+    [Fact]
+    public void PositionOf_reports_the_number_the_pane_paints_not_the_row_ordinal()
+    {
+        var a = Mod("a");
+        var c = Mod("c");
+        List<RowViewModel> rows = [Sep("Frameworks"), a, Mod("b"), Sep("Content"), c];
+
+        ActiveListOps.Renumber(rows);
+
+        ActiveListOps.PositionOf(rows, ModId.From("a")).Should().Be(1,
+            "the separator above it is not a load position");
+        ActiveListOps.PositionOf(rows, ModId.From("c")).Should().Be(3,
+            "c is the third MOD; counting rows would call it the fifth");
+
+        ActiveListOps.PositionOf(rows, ModId.From("a")).Should().Be(a.Index);
+        ActiveListOps.PositionOf(rows, ModId.From("c")).Should().Be(c.Index);
+    }
+
+    /// <summary>Null and 0 stay distinct — "not in the list" is not "loads first".</summary>
+    [Fact]
+    public void PositionOf_is_null_for_a_mod_this_pane_does_not_hold()
+    {
+        List<RowViewModel> rows = [Sep("Group"), Mod("a")];
+        ActiveListOps.Renumber(rows);
+
+        ActiveListOps.PositionOf(rows, ModId.From("elsewhere")).Should().BeNull();
+    }
+
+    /// <summary>
+    /// And the hub actually asks it. A shared helper nothing calls fixes nothing, and
+    /// MainWindowViewModel is not constructible under test, so its call site is pinned
+    /// in source (RuleSourceParityTests uses the same shape).
+    /// </summary>
+    [Fact]
+    public void The_hub_takes_a_position_from_the_shared_helper()
+    {
+        var member = RepoPaths.HubMember("private int? PositionOf(ModId id)");
+
+        member.Should().Contain("ActiveListOps.PositionOf(ActiveRows, id)",
+            "the Warnings panel, the collection wizard and the conflicts window must "
+            + "state the number the pane paints, not a second count of their own");
+        member.Should().NotContain("i + 1",
+            "counting rows folds every separator above a mod into its position");
+    }
+
     [Fact]
     public void GroupExtent_spans_the_separator_and_its_mods()
     {

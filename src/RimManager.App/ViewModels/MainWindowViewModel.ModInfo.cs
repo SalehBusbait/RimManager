@@ -305,7 +305,7 @@ public sealed partial class MainWindowViewModel
         var preview = _workspace.PreviewPath(mod);
 
         SelectedDetail = new ModDetailViewModel(mod, about, preview, meta,
-            updated => _ = _metadata?.SetMetadataAsync(mod.PackageId, updated),
+            updated => _ = SaveDetailMetadataAsync(mod.PackageId, updated),
             loadPosition: PositionInLoadOrder(mod.PackageId),
             positionOf: PositionInLoadOrder);
 
@@ -313,6 +313,49 @@ public sealed partial class MainWindowViewModel
         RefreshTagsForSelection();
         RefreshWarningsForSelection();
         _ = FillInFolderSizeAsync(mod, SelectedDetail);
+    }
+
+    /// <summary>
+    /// The info pane's own writes — the notes field and the star — and the favourite
+    /// refresh that has to follow them.
+    /// <para>
+    /// This was a bare fire-and-forget <c>SetMetadataAsync</c> lambda, so the star and
+    /// <see cref="ClearFavourite"/> (which reaches the file only through here) persisted
+    /// and told nobody: <c>_favouriteIds</c> kept the pre-click answer, and the Favourites
+    /// filter and its count only caught up when an unrelated tag edit ran
+    /// <c>RefreshTagFilters</c>. Naming the callback is what gives the refresh somewhere
+    /// to live for both.
+    /// </para>
+    /// <para>
+    /// The refresh comes AFTER the await. MetadataRepository holds no cache — every read
+    /// goes to disk — so rebuilding before the save lands re-reads the old document, the
+    /// same trap <see cref="ToggleTag"/> records.
+    /// </para>
+    /// </summary>
+    private async Task SaveDetailMetadataAsync(ModId packageId, ModMetadata updated)
+    {
+        if (_metadata is null) return;
+
+        // Nothing awaits this method — the pane's callback is void — so an escaping
+        // exception is an unobserved one, and the note the user just typed disappears
+        // while the pane goes on showing it: no status line, nothing in the diagnostics
+        // bundle, no way to tell a save that failed from one that never happened. The
+        // write itself is serialised inside MetadataRepository; this is the other half.
+        try
+        {
+            await _metadata.SetMetadataAsync(packageId, updated);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            StatusText = $"Could not save notes for {packageId.Display} — {ex.Message}";
+            _log.Error(LogSubsystem.Io, $"Saving mod metadata for {packageId.Value} failed: {ex}");
+            return;
+        }
+
+        // Notes come through here too, and they are saved on every LostFocus. Comparing
+        // against the cache keeps a note edit from re-reading the whole document to
+        // rediscover a bit that did not move.
+        if (_favouriteIds.Contains(packageId) != updated.Favorite) RefreshFavourites();
     }
 
     /// <summary>
@@ -388,11 +431,7 @@ public sealed partial class MainWindowViewModel
     /// Feeds the facts grid and the dependency rows — a dependency's index is what
     /// tells you whether it actually loads early enough (1a §6).
     /// </summary>
-    private int? PositionInLoadOrder(ModId id)
-    {
-        var row = ActiveRows.OfType<ModRowViewModel>().FirstOrDefault(r => r.PackageId == id);
-        return row?.Index;
-    }
+    private int? PositionInLoadOrder(ModId id) => ActiveListOps.PositionOf(ActiveRows, id);
 
     /// <summary>Finds a mod by id in either pane and shows its detail (used by warning clicks).</summary>
     public ModRowViewModel? SelectByPackageId(ModId id)
@@ -414,13 +453,15 @@ public sealed partial class MainWindowViewModel
     /// <summary>
     /// A mod's 1-based position in the active load order, or null when it is not
     /// active. Null and 0 stay distinct — "not in the list" is not "loads first".
+    /// <para>
+    /// The same helper <see cref="PositionInLoadOrder"/> uses, and that is the point:
+    /// this counted ROWS, so every separator above a mod pushed the number the Warnings
+    /// panel, the collection wizard and the conflicts window reported one higher than
+    /// the "#" the pane paints and the facts grid states — two answers to "where does
+    /// this load", shown at once, on every list with separators.
+    /// </para>
     /// </summary>
-    private int? PositionOf(ModId id)
-    {
-        for (var i = 0; i < ActiveRows.Count; i++)
-            if (ActiveRows[i] is ModRowViewModel row && row.PackageId == id) return i + 1;
-        return null;
-    }
+    private int? PositionOf(ModId id) => ActiveListOps.PositionOf(ActiveRows, id);
 
     /// <summary>Display names for every scanned mod, for the warning columns.</summary>
     private IReadOnlyDictionary<ModId, string> ModNames() =>

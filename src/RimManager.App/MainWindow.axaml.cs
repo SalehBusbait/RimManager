@@ -578,13 +578,17 @@ public partial class MainWindow : Window
     {
         if (sender is not ListBox list || DataContext is not MainWindowViewModel vm) return;
 
-        // Feeds "Sort selection only 3" in the Sort flyout and the pane footers.
-        vm.SelectionCount = list.SelectedItems?.Count ?? 0;
-
         // The two lists hold independent selections and the hub keeps them apart:
         // the active one feeds "+ Separator" and the Edit menu's deactivate/move,
         // the inactive one feeds Edit ▸ Activate selected (UI audit — the menu
         // command needs to know what the inactive list holds).
+        //
+        // The COUNTS go the same way. A single pane-agnostic count was assigned here from
+        // whichever list raised the event, and the only surface drawing it as a count of
+        // rows was the inactive footer's "{0} selected" — so ten rows picked in the load
+        // order made that footer claim ten while its own list held none, beside an
+        // Activate button that then did nothing. This handler cannot know which pane a
+        // footer is about; the two setters below already do.
         if (ReferenceEquals(list, _activeList))
         {
             vm.SetActiveSelection(
@@ -860,18 +864,34 @@ public partial class MainWindow : Window
 
         try
         {
-            await window.ShowDialog(this);
+            // The Confirm swap is restored the instant the dialog closes and NOT in the
+            // outer finally: a confirm raised during the reload below must be parented to
+            // the main window, not to a Settings window that has already gone.
+            try
+            {
+                await window.ShowDialog(this);
+            }
+            finally
+            {
+                vm.Confirm = previousConfirm;
+            }
+
+            // Drain first. Paths save as they are edited through a SerialWriter, so the last
+            // keystroke may still be in flight — and the reload below re-reads the install
+            // from disk, which would hand that edit straight back if it landed after.
+            await settings.FlushPathsAsync();
+            await vm.ReloadPathsAsync();
         }
         finally
         {
-            vm.Confirm = previousConfirm;
+            // The view model subscribed to the HUB's PropertyChanged in its constructor to
+            // mirror theme, density and log level, and this method builds a new one on every
+            // Settings open. Without this the hub — which lives for the session — keeps a
+            // dead view model and everything it holds alive per open, and one density flip
+            // ends up fanning out to every window the user has ever closed. Disposal only
+            // detaches that handler, so the drain above is unaffected by ordering.
+            settings.Dispose();
         }
-
-        // Drain first. Paths save as they are edited through a SerialWriter, so the last
-        // keystroke may still be in flight — and the reload below re-reads the install
-        // from disk, which would hand that edit straight back if it landed after.
-        await settings.FlushPathsAsync();
-        await vm.ReloadPathsAsync();
     }
 
     private void Wire(ListBox list)

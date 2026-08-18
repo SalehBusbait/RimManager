@@ -27,6 +27,33 @@ public static class ActiveListOps
     }
 
     /// <summary>
+    /// A mod's 1-based position in this pane, or null when it is not in it.
+    /// <para>
+    /// Reads <see cref="RowViewModel.Index"/> rather than recounting: the "#" column
+    /// binds that property, so taking it is the only way a reported position and the
+    /// number on screen cannot disagree. The hub kept its own copy of this that
+    /// returned the ROW ordinal (<c>i + 1</c>), and separators are rows — so with N
+    /// separators above a mod the Warnings panel, the collection wizard and the
+    /// conflicts window all stated a position N higher than the one the pane painted
+    /// and the mod-info facts grid gave, both on screen at the same time. Same
+    /// displayed-versus-row-index confusion as <see cref="IsSameSpotDrop"/>, other way
+    /// round.
+    /// </para>
+    /// <para>Null and 0 stay distinct: "not in the list" is not "loads first".</para>
+    /// </summary>
+    public static int? PositionOf(IReadOnlyList<RowViewModel> rows, ModId id)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+
+        foreach (var row in rows)
+        {
+            if (row is ModRowViewModel mod && mod.PackageId == id) return mod.Index;
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// Where a new separator goes: <b>above the selection</b>, or at the top when nothing
     /// in this pane is selected.
     /// <para>

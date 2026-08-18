@@ -114,4 +114,47 @@ public sealed class RuleSourceParityTests
                 + "disabled and never warns about rules they wrote");
         }
     }
+
+    /// <summary>
+    /// The fourth rule source, and the last to reach the validator: the modlist's pinned
+    /// "drop this edge" decisions. Every <c>Sort</c> in the hub passed them from the day
+    /// the feature shipped; <c>Validate</c> had no parameter to pass them to, so the dock
+    /// re-sorted without them and reported the dropped edge as a violation — of the rule
+    /// the user had just chosen to drop, and unclearable, because the real sorter kept
+    /// honouring the choice. Same optional-parameter shape as the three above.
+    /// </summary>
+    [Fact]
+    public void Every_validate_call_is_given_the_modlists_suppressions()
+    {
+        var calls = Regex.Matches(Hub, @"\.Validate\((?:[^()]|\([^()]*\))*\)", RegexOptions.Singleline);
+
+        calls.Should().NotBeEmpty();
+
+        foreach (Match call in calls)
+        {
+            call.Value.Should().Contain("Suppressions",
+                "the sorter drops these edges on every run, so a validator that cannot "
+                + "see them warns about an order no sort will ever produce");
+        }
+    }
+
+    /// <summary>
+    /// The other half of the parity: what the SORTER is given. Stated separately because
+    /// the two halves failed independently — the sorter had suppressions and the
+    /// validator did not, which is precisely how they came to disagree.
+    /// </summary>
+    [Fact]
+    public void Every_sort_the_hub_runs_is_given_the_modlists_suppressions()
+    {
+        var calls = Regex.Matches(Hub, @"\.Sort\((?:[^()]|\([^()]*\))*\)", RegexOptions.Singleline);
+
+        calls.Should().NotBeEmpty("the hub sorts, so the check must be looking at something");
+
+        foreach (Match call in calls)
+        {
+            call.Value.Should().Contain("Suppressions",
+                "a sort that ignores the user's dropped edges re-litigates the cycle they "
+                + "already settled");
+        }
+    }
 }

@@ -23,7 +23,23 @@ public sealed partial class RuleModViewModel(Mod mod, int active, int disabled) 
 
     /// <summary>Mods with no rules are still listed — you have to be able to add the first
     /// one — but they say so rather than showing a bare zero.</summary>
-    public bool HasRules => active + disabled > 0;
+    [ObservableProperty] private bool _hasRules = active + disabled > 0;
+
+    /// <summary>
+    /// Restates both after an edit, together, so they cannot disagree.
+    /// <para>
+    /// <see cref="HasRules"/> used to be computed over the primary constructor's
+    /// parameters — captured once and never updated — while the refresh rewrote only the
+    /// count label. The "only mods with rules" toggle is on by default and filters on it,
+    /// so the list kept answering with the state the window opened in: give a mod its
+    /// first rule, re-apply the filter, and the mod you had just edited disappeared.
+    /// </para>
+    /// </summary>
+    public void Refresh(int activeRules, int disabledRules)
+    {
+        Count = RuleEditorPresenter.CountLabel(activeRules, disabledRules);
+        HasRules = activeRules + disabledRules > 0;
+    }
 }
 
 /// <summary>
@@ -211,13 +227,20 @@ public sealed partial class RuleEditorViewModel : ObservableObject
         Status = status;
     }
 
+    /// <summary>
+    /// Every mod's counts AND its has-rules state after an edit. The second half was
+    /// missing, which is what left the "only mods with rules" filter reading the state
+    /// the window opened in. VisibleMods is deliberately NOT rebuilt here: clearing a
+    /// bound collection resets the ListBox's SelectedItem, which two-way binds SelectedMod
+    /// straight back to null and would blank the pane you are editing on every click —
+    /// and RefreshCandidates already runs the moment the filter is next touched.
+    /// </summary>
     private void RefreshCounts()
     {
         foreach (var mod in Mods)
         {
             var rows = RuleEditorPresenter.RowsFor(mod.PackageId, _merged, Overrides, _installed);
-            mod.Count = RuleEditorPresenter.CountLabel(
-                rows.Count(r => !r.IsDisabled), rows.Count(r => r.IsDisabled));
+            mod.Refresh(rows.Count(r => !r.IsDisabled), rows.Count(r => r.IsDisabled));
         }
     }
 }

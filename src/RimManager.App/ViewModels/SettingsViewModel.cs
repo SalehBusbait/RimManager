@@ -43,7 +43,7 @@ public enum SettingsPage
 /// <see cref="SerialWriter{T}"/>.
 /// </para>
 /// </summary>
-public sealed partial class SettingsViewModel : ObservableObject
+public sealed partial class SettingsViewModel : ObservableObject, IDisposable
 {
     private readonly IFileSystem _fs;
     private readonly Func<(string? Game, string? Config, string? Workshop)> _detectPaths;
@@ -852,18 +852,10 @@ public sealed partial class SettingsViewModel : ObservableObject
 
         // The mirrors above are derived from Prefs, so they have to be told when the
         // thing they mirror changes underneath them — the toolbar can flip density
-        // while this window is open.
-        preferences.PropertyChanged += (_, e) =>
-        {
-            // The clicked row's highlight arrives through the resync — the pref is
-            // the one truth, and every row mirrors it (the log-level shape).
-            if (e.PropertyName == nameof(IAppPreferences.Theme)) SyncThemeChoices();
-            if (e.PropertyName == nameof(IAppPreferences.IsComfortableDensity)) OnPropertyChanged(nameof(IsCompactDensity));
-
-            // The clicked segment's highlight arrives through this resync too — the
-            // pref is the one truth, and every segment mirrors it (N4g's chip shape).
-            if (e.PropertyName == nameof(IAppPreferences.LogLevelIndex)) SyncLogLevelChoices();
-        };
+        // while this window is open. A NAMED handler, not a lambda, for the same reason
+        // the condition rows use one: it is the only thing that can be detached, and
+        // this publisher outlives the window by the whole session.
+        preferences.PropertyChanged += OnPreferenceChanged;
         _fs = fs;
         _detectPaths = detectPaths;
         RulesStatus = rulesStatus;
@@ -883,6 +875,41 @@ public sealed partial class SettingsViewModel : ObservableObject
                 IsSelected = i == LogLevels.Clamp(preferences.LogLevelIndex),
             })];
     }
+
+    /// <summary>
+    /// Re-mirrors whatever changed underneath this window. Detached in
+    /// <see cref="Dispose"/>.
+    /// </summary>
+    private void OnPreferenceChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        // The clicked row's highlight arrives through the resync — the pref is
+        // the one truth, and every row mirrors it (the log-level shape).
+        if (e.PropertyName == nameof(IAppPreferences.Theme)) SyncThemeChoices();
+        if (e.PropertyName == nameof(IAppPreferences.IsComfortableDensity)) OnPropertyChanged(nameof(IsCompactDensity));
+
+        // The clicked segment's highlight arrives through this resync too — the
+        // pref is the one truth, and every segment mirrors it (N4g's chip shape).
+        if (e.PropertyName == nameof(IAppPreferences.LogLevelIndex)) SyncLogLevelChoices();
+    }
+
+    /// <summary>
+    /// Lets go of the preferences. Called by the view when the window closes.
+    /// <para>
+    /// Not optional housekeeping: <c>BuildSettings</c> hands this view model the HUB as
+    /// its preferences — an object that lives for the whole session — and a fresh one of
+    /// these is built on every Settings open. Left subscribed, each open roots a complete
+    /// graph (ThemeChoices, TagRows, ModlistRows, Conditions, the path SerialWriter and
+    /// the save delegate it captured) for the rest of the run, and after N opens one
+    /// theme pick fans out to N view models whose window is long closed.
+    /// </para>
+    /// <para>
+    /// The row handlers are deliberately left alone: those rows are owned by this view
+    /// model and go when it goes, so they root nothing outside it. Idempotent — <c>-=</c>
+    /// on an already-detached handler is a no-op — and the instance is never reused, since
+    /// the next open constructs another.
+    /// </para>
+    /// </summary>
+    public void Dispose() => Prefs.PropertyChanged -= OnPreferenceChanged;
 
     /// <summary>Mirrors the pref onto the segments — the only writer of their
     /// <c>IsSelected</c>, which is display state with no side effect.</summary>

@@ -827,8 +827,14 @@ public sealed partial class MainWindowViewModel
             .ToDictionary(g => g.Key, g => g.Count());
 
         var domain = _byId.Values.ToList();
+
+        // Suppressions too, even though a genuine first run has no modlist to carry any:
+        // the wizard is re-runnable from Help, and a preview built from a different rule
+        // set than the sort it is previewing is the divergence this project keeps paying
+        // for. Pinned by RuleSourceParityTests alongside the other three sources.
         var sorted = new ModSorter().Sort(
-            domain, RuleGraphBuilder.Build(domain, _communityRules, overrides: _ruleOverrides));
+            domain, RuleGraphBuilder.Build(domain, _communityRules, overrides: _ruleOverrides),
+            SelectedModlist?.Suppressions);
 
         wizard.WorkshopItemCount = sources.GetValueOrDefault(ModSource.Workshop);
         wizard.Import = new FirstRunImport(
@@ -954,6 +960,14 @@ public sealed partial class MainWindowViewModel
             StatusText = GameMissingDetail;
             RefreshCounts();
             IsBusy = false;
+
+            // Lowered here as well as in the finally below, because this return never
+            // reaches it. A caller may have raised the overlay and handed it to us —
+            // SwitchModlistAsync does, and says so — and ScanStateView covers the whole
+            // window and takes the clicks, so a state nobody lowers is a session that
+            // cannot reach the Locate button this very branch just put on screen.
+            IsScanning = false;
+
             // The dock and the filters still apply here (O17). There are no rows to
             // filter, but the window arrangement is not the game's to withhold, and
             // this is precisely the launch where the user is about to go to Settings.

@@ -125,7 +125,32 @@ public sealed partial class WarningsViewModel : ObservableObject
     }
 
     /// <summary>Records the sort whose broken edges feed the Cycles group.</summary>
-    public void RecordSort(SortResult result) => _lastSort = result;
+    public void RecordSort(SortResult result)
+    {
+        _lastSort = result;
+
+        // The cycle chain in the detail panel is built from THIS. The hub happens to
+        // validate immediately after recording, which is what hid the omission; a caller
+        // that only records left the chain describing the previous sort.
+        NotifyDetailChanged();
+    }
+
+    /// <summary>
+    /// Re-raises the detail panel's three computed properties.
+    /// <para>
+    /// <see cref="Detail"/> is announced by <c>[NotifyPropertyChangedFor]</c> on
+    /// <see cref="Selected"/>, which fires only when the SELECTION changes. Every other
+    /// input to <c>BuildDetail</c> — <c>_positionOf</c>, <c>_names</c>, <c>_lastSort</c> —
+    /// is a plain field that <see cref="Populate"/> and <see cref="RecordSort"/> swap
+    /// underneath it, and a bound control re-reads nothing it was not told about.
+    /// </para>
+    /// </summary>
+    private void NotifyDetailChanged()
+    {
+        OnPropertyChanged(nameof(Detail));
+        OnPropertyChanged(nameof(HasChain));
+        OnPropertyChanged(nameof(HasChainNote));
+    }
 
     /// <summary>The recorded sort, for the hub's "Accept dropped edge" — the edge to
     /// pin lives in its <see cref="SortResult.BrokenEdges"/>.</summary>
@@ -201,6 +226,14 @@ public sealed partial class WarningsViewModel : ObservableObject
         // Keep the selection if it survived the filter; otherwise drop it rather than
         // silently selecting a neighbour the user did not choose.
         Selected = keep is not null && Rows.Contains(keep) ? keep : null;
+
+        // Restoring the selection assigns the SAME reference, so SetProperty suppresses
+        // PropertyChanged and Selected's [NotifyPropertyChangedFor] never runs — while
+        // Populate has just replaced the position lookup, the names and the recorded
+        // sort that Detail is computed from. Without this the panel keeps pre-sort
+        // positions after a Sort that kept the selection. SelectionText below was
+        // already re-raised by hand for exactly this reason; these three were forgotten.
+        NotifyDetailChanged();
         OnPropertyChanged(nameof(SelectionText));
         OnPropertyChanged(nameof(IsTrulyEmpty));
         OnPropertyChanged(nameof(IsFilteredEmpty));

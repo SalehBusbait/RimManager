@@ -642,6 +642,9 @@ public sealed partial class MainWindowViewModel
     public void SetActiveSelection(IReadOnlyList<RowViewModel> rows)
     {
         _activeSelection = rows;
+        // "Sort selection only" names THIS pane - Sort orders the load order - so the
+        // count is taken here, where the rows are, and not from a shared field.
+        ActiveSelectionCount = rows.Count;
         RenameSeparatorCommand.NotifyCanExecuteChanged();
         ApplyConflictRelationsToRows();
         // O8: the assign flyout's heading and tri-states are about the SELECTION, so
@@ -1303,6 +1306,13 @@ public sealed partial class MainWindowViewModel
             // "Favourited 1 mod(s)."
             ? $"Favourited {Plural.Of(rows.Count, "mod")}."
             : $"Unfavourited {Plural.Of(rows.Count, "mod")}.";
+
+        // The set FilterCriteria.FavouriteIds and FavouriteCount read is rebuilt HERE,
+        // not only in RefreshTagFilters — nothing on this path touches a tag, so without
+        // it the row just unfavourited stayed visible under the Favourites filter, a
+        // freshly favourited one never appeared, and the flyout's count stayed wrong.
+        // After the writes, never before: MetadataRepository holds no cache.
+        RefreshFavourites();
     }
 
     /// <summary>
@@ -1355,12 +1365,31 @@ public sealed partial class MainWindowViewModel
     /// modal so it does not steal the window.
     /// </summary>
     [RelayCommand]
-    private void RequestApply()
+    private void RequestApply() => RequestApplyCore();
+
+    /// <summary>
+    /// What a request to apply actually did. ⌘↵ has to know, and the only other signal
+    /// available — whether the commit bar ended up visible — answers a different
+    /// question and gets both interesting cases backwards.
+    /// </summary>
+    private enum ApplyRequest
+    {
+        /// <summary>Nothing to write, or the write was refused. No apply is coming.</summary>
+        Declined,
+
+        /// <summary>The write is under way (started here, unawaited).</summary>
+        Writing,
+
+        /// <summary>The bar is asking; a write follows only if the user confirms it.</summary>
+        Asking,
+    }
+
+    private ApplyRequest RequestApplyCore()
     {
         if (_installPaths is null || _modsConfig is null)
         {
             StatusText = "Nothing to apply (no config loaded).";
-            return;
+            return ApplyRequest.Declined;
         }
 
         // Re-read the game's file FIRST, so every decision below is made against what is
@@ -1380,7 +1409,7 @@ public sealed partial class MainWindowViewModel
             // itself about one word in one place.
             Commit.ShowBlocked(
                 $"{Plural.Of(blocking, "blocking warning")} would leave the game unable to load.");
-            return;
+            return ApplyRequest.Declined;
         }
 
         var reasons = ApplyConcerns.For(Drift, RefuseApplyWithBlockingWarnings ? 0 : blocking);
@@ -1392,10 +1421,11 @@ public sealed partial class MainWindowViewModel
         if (reasons.Count == 0 || !ConfirmBeforeApply)
         {
             _ = ApplyCommand.ExecuteAsync(null);
-            return;
+            return ApplyRequest.Writing;
         }
 
         Commit.Show(ActiveCount, ApplyConcerns.Summarise(reasons));
+        return ApplyRequest.Asking;
     }
 
     /// <summary>

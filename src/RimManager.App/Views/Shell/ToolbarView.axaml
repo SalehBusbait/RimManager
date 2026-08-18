@@ -241,7 +241,7 @@
                      gets its own right-aligned column the way 3f shows it. -->
                 <Grid ColumnDefinitions="*,Auto" MinWidth="196">
                   <TextBlock Grid.Column="0" Text="Sort selection only" />
-                  <TextBlock Grid.Column="1" Classes="mono ter" Text="{Binding SelectionCount}" />
+                  <TextBlock Grid.Column="1" Classes="mono ter" Text="{Binding ActiveSelectionCount}" />
                 </Grid>
               </MenuItem.Header>
             </MenuItem>

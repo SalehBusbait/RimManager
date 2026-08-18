@@ -191,9 +191,14 @@ public sealed class WorkspaceService
     {
         progress?.Report("Reading config…");
 
+        // TryParse, not Parse: RimWorld rewrites this file on every exit, and it is the
+        // one file another tool is most likely to leave truncated. Losing it costs the
+        // game's ORDER — which is exactly what the modlists on disk already hold — so a
+        // mangled config must degrade to "order unknown" and let the scan proceed, not
+        // abort the load and leave the window empty behind "Check Settings ▸ Paths".
         ModsConfig? modsConfig = null;
         if (paths.ModsConfigPath is { } configPath && _fs.FileExists(configPath))
-            modsConfig = ModsConfigParser.Parse(_fs.ReadAllText(configPath));
+            ModsConfigParser.TryParse(_fs.ReadAllText(configPath), out modsConfig);
 
         var roots = new List<ModSourceRoot>
         {

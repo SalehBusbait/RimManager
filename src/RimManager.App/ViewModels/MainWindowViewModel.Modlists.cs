@@ -587,7 +587,10 @@ public sealed partial class MainWindowViewModel
         if (wasOpen) SelectedModlist = null;
         await RefreshModlistsAsync();
 
-        if (SelectedModlist is null)
+        // Gate on the flag, not the selection: the refresh above reassigns a non-null
+        // survivor on every path, so the panes still hold the DELETED list's rows and
+        // only a reload rebuilds them from the survivor's stored state.
+        if (wasOpen)
             await ReloadAsync();
     }
 

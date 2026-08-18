@@ -167,13 +167,19 @@ public partial class ToolbarView : UserControl
         Show("SearchDivider", !narrow);
         Show("OverflowButton", narrow);
 
-        // The chips are already in the Filters flyout by this width; below 900 the
-        // button that opens it goes into ⋯ territory too, so it is hidden outright
-        // rather than left as a tenth control on a toolbar the design cuts to four.
+        // The chips are already in the Filters flyout by this width, which makes this
+        // button the ONLY way to see or lift a filter — so it stays, and the design's
+        // four-control budget for this width gives way.
+        //
+        // It was hidden here (`!narrow && _collapsed`) on the plan that ⋯ would carry the
+        // filters instead. ⋯ never did — its own comment says the chips are not there —
+        // so below 900px a tag filter went on hiding rows with nothing on screen saying
+        // so and no control able to clear it. The pane's "Clear filters" card is not the
+        // answer either: it appears only once EVERY row is filtered out.
         //
         // ColumnsButton is no longer here to hide (N1): the inactive pane sizes its own
         // columns from its own width now.
-        Show("FilterCollapse", !narrow && _collapsed);
+        Show("FilterCollapse", _collapsed);
 
         if (this.FindControl<SplitButton>("ApplyButton") is { } apply)
             Grid.SetColumn(apply, narrow ? ApplyNarrowColumn : ApplyWideColumn);
