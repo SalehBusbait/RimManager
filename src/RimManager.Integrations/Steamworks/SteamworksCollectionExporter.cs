@@ -38,7 +38,15 @@ public sealed class SteamworksCollectionExporter(
         using var child = Process.Start(info)
             ?? throw new InvalidOperationException("The Steam collection helper failed to start.");
 
-        var stdout = await child.StandardOutput.ReadToEndAsync(cancellationToken);
+        // Started, NOT awaited — the difference between a timeout and a decoration.
+        // Awaiting the read to completion here first meant waiting until the child closed
+        // stdout, which only happens when it exits: by the time CancelAfter was armed the
+        // child was already gone, so the 120s budget could never elapse and the Kill below
+        // was unreachable. A child wedged in SteamAPI_Init (routine while the Steam client
+        // is updating) hung the export until the app was restarted, with no cancel to
+        // press — the one caller passes no token. The sibling updater documents this exact
+        // trap about this exact class; it is now fixed rather than only described.
+        var readStdout = child.StandardOutput.ReadToEndAsync(CancellationToken.None);
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(ChildTimeoutSeconds));
@@ -48,9 +56,12 @@ public sealed class SteamworksCollectionExporter(
         }
         catch (OperationCanceledException)
         {
-            try { child.Kill(); } catch { }
+            try { child.Kill(entireProcessTree: true); } catch { }
             return new CollectionExportResult(null, "The Steam collection helper did not finish.", false, null);
         }
+
+        // The child has exited, so the pipe is closed and this completes at once.
+        var stdout = await readStdout;
 
         ulong? collectionId = null;
         var legalPending = false;

@@ -86,15 +86,17 @@ public static class SteamworksCollectionCreate
                     out var createResult))
                 return TimedOut;
 
-            var eResult = BitConverter.ToInt32(createResult, 0);
-            if (eResult != EResultOk)
+            // Offsets by platform, never hardcoded: the SDK packs callback structs at 8 on
+            // Windows and 4 elsewhere, and this app ships four RIDs. See CallbackLayout.
+            var created = CallbackLayout.ReadCreateItemResult(createResult);
+            if (created.EResult != EResultOk)
             {
-                Console.Out.WriteLine($"eresult={eResult}");
+                Console.Out.WriteLine($"eresult={created.EResult}");
                 return CreateFailed;
             }
 
-            var collectionId = BitConverter.ToUInt64(createResult, 8);
-            var needsLegalAgreement = createResult[16] != 0;
+            var collectionId = created.PublishedFileId;
+            var needsLegalAgreement = created.NeedsLegalAgreement;
 
             // --- title + private visibility ---------------------------------
             var update = api.StartItemUpdate(ugc, (uint)appId, collectionId);
@@ -105,11 +107,13 @@ public static class SteamworksCollectionCreate
                     out var submitResult))
                 return TimedOut;
 
-            eResult = BitConverter.ToInt32(submitResult, 0);
-            if (eResult != EResultOk)
+            // EResult is the first field of every callback struct, so offset 0 on both
+            // layouts — this one needs no platform arithmetic.
+            var submitResultCode = BitConverter.ToInt32(submitResult, 0);
+            if (submitResultCode != EResultOk)
             {
                 Console.Out.WriteLine($"collection={collectionId}");
-                Console.Out.WriteLine($"eresult={eResult}");
+                Console.Out.WriteLine($"eresult={submitResultCode}");
                 return SubmitFailed;
             }
 

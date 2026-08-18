@@ -45,27 +45,22 @@ public sealed class WorkshopDownloadService
             }
 
             var dest = Path.Combine(modsDir, id);
-            if (Directory.Exists(dest)) Directory.Delete(dest, recursive: true);
-            CopyDirectory(src, dest);
-            outcomes.Add(new WorkshopInstallOutcome(id, true, dest, null));
+            try
+            {
+                WorkshopInstall.Replace(src, dest);
+                outcomes.Add(new WorkshopInstallOutcome(id, true, dest, null));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // One item's failure is one item's outcome. It used to escape the loop, so
+                // every id after this one got no outcome at all and the ones already
+                // installed were never reported — the caller's blanket "Download failed"
+                // then skipped the rescan that would have picked them up.
+                outcomes.Add(new WorkshopInstallOutcome(id, false, null, ex.Message));
+            }
         }
 
         return outcomes;
     }
 
-    /// <summary>Recursive copy — SteamCMD's cache and the game are often on different volumes,
-    /// so a rename/move won't do.</summary>
-    private static void CopyDirectory(string src, string dest)
-    {
-        Directory.CreateDirectory(dest);
-        foreach (var dir in Directory.EnumerateDirectories(src, "*", SearchOption.AllDirectories))
-        {
-            Directory.CreateDirectory(dir.Replace(src, dest));
-        }
-
-        foreach (var file in Directory.EnumerateFiles(src, "*", SearchOption.AllDirectories))
-        {
-            File.Copy(file, file.Replace(src, dest), overwrite: true);
-        }
-    }
 }
