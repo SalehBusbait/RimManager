@@ -123,6 +123,80 @@ public sealed class RepositoriesTests : IDisposable
         repo.LoadModMetadata().Entries.Should().NotContainKey(id.Value);
     }
 
+    /// <summary>
+    /// Two saves in flight at once must both land.
+    /// <para>
+    /// <c>SetMetadataAsync</c> is a read-modify-write of the WHOLE document, and mod info
+    /// fires it without awaiting — on note LostFocus and on every favourite flip — so a
+    /// second save routinely starts while the first is still inside its write. With the
+    /// read outside a gate the second one reads a document that never saw the first,
+    /// writes it back, and one of the two entries is gone with nothing on screen to say
+    /// so. (The loud version of the same race is what SerialWriter exists for: two
+    /// concurrent writes colliding inside File.Replace.)
+    /// </para>
+    /// </summary>
+    [Fact]
+    public async Task Concurrent_metadata_saves_do_not_lose_one_another()
+    {
+        var firstWriteReached = new TaskCompletionSource();
+        var release = new TaskCompletionSource();
+        var repo = new MetadataRepository(new HoldsTheFirstWrite(_fs, firstWriteReached, release.Task), _dir);
+
+        var harmony = ModId.From("Brrainz.Harmony");
+        var hugslib = ModId.From("UnlimitedHugs.HugsLib");
+
+        // Held INSIDE its write — exactly where an unawaited save from the detail pane
+        // sits when the next one arrives.
+        var first = repo.SetMetadataAsync(harmony, new ModMetadata { Note = "essential" });
+        await firstWriteReached.Task;
+
+        var second = repo.SetMetadataAsync(hugslib, new ModMetadata { Favorite = true });
+        release.SetResult();
+        await Task.WhenAll(first, second);
+
+        var entries = repo.LoadModMetadata().Entries;
+        entries.Should().ContainKey(harmony.Value, "the note was saved and nothing removed it");
+        entries.Should().ContainKey(hugslib.Value, "the favourite was saved and nothing removed it");
+    }
+
+    /// <summary>
+    /// Holds the first write open so a second save begins while it is in flight, and
+    /// serialises the physical writes so the test measures the REPOSITORY's race — a
+    /// File.Replace collision would fail it for a second, noisier reason.
+    /// </summary>
+    private sealed class HoldsTheFirstWrite(
+        IFileSystem inner, TaskCompletionSource reached, Task release) : IFileSystem
+    {
+        private readonly SemaphoreSlim _oneAtATime = new(1, 1);
+        private int _writes;
+
+        public async Task<string?> AtomicWriteAsync(
+            string path, ReadOnlyMemory<byte> contents, bool backup = true, CancellationToken ct = default)
+        {
+            if (Interlocked.Increment(ref _writes) == 1)
+            {
+                reached.SetResult();
+                await release.ConfigureAwait(false);
+            }
+
+            await _oneAtATime.WaitAsync(ct).ConfigureAwait(false);
+            try { return await inner.AtomicWriteAsync(path, contents, backup, ct).ConfigureAwait(false); }
+            finally { _oneAtATime.Release(); }
+        }
+
+        public bool FileExists(string path) => inner.FileExists(path);
+        public bool DirectoryExists(string path) => inner.DirectoryExists(path);
+        public FileEntry? Stat(string path) => inner.Stat(path);
+        public IEnumerable<FileEntry> EnumerateEntries(string directory) => inner.EnumerateEntries(directory);
+        public Stream OpenRead(string path) => inner.OpenRead(path);
+        public string ReadAllText(string path) => inner.ReadAllText(path);
+        public Task<string> ReadAllTextAsync(string path, CancellationToken ct = default) =>
+            inner.ReadAllTextAsync(path, ct);
+        public void CreateDirectory(string path) => inner.CreateDirectory(path);
+        public void DeleteFile(string path) => inner.DeleteFile(path);
+        public void DeleteDirectory(string path, bool recursive) => inner.DeleteDirectory(path, recursive);
+    }
+
     [Fact]
     public async Task Tags_and_categories_round_trip()
     {

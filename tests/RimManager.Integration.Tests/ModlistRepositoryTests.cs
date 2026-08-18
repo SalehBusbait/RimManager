@@ -308,4 +308,49 @@ public sealed class ModlistRepositoryTests : IDisposable
 
         repo.List().Single(l => l.IsDefault).Id.Should().Be(before);
     }
+
+    /// <summary>
+    /// One damaged file must cost one list, not the whole collection. <c>List()</c> let
+    /// the load exception out, so a single truncated modlist — a sync tool mid-write, a
+    /// bad shutdown, a hand edit — took down <c>EnsureDefaultAsync</c>, which runs on
+    /// every startup, and with it the entire app: no lists, no panes, no way in.
+    /// </summary>
+    [Fact]
+    public async Task A_corrupt_modlist_file_costs_that_list_and_not_the_others()
+    {
+        var repo = Repo();
+        var good = await repo.CreateAsync("Readable", TwoMods());
+        await File.WriteAllTextAsync(
+            Path.Combine(_dir, "modlists", "broken.json"), "{ this is not json");
+
+        var listed = repo.List();
+
+        listed.Select(l => l.Id).Should().Contain(good.Id, "the readable list is still readable");
+        listed.Should().HaveCount(1, "the corrupt one is skipped, not fatal");
+    }
+
+    /// <summary>
+    /// Snapshots are the worse case: each is written once to a fresh file, and
+    /// <c>AtomicWriteAsync</c> only makes a .bak when the target already exists — so a
+    /// snapshot has no backup to recover from, ever. One bad file used to break the
+    /// History tab AND <c>Prune</c>, which runs inside <c>SnapshotAsync</c>, so taking new
+    /// snapshots failed too: the damage spread from reading to writing.
+    /// </summary>
+    [Fact]
+    public async Task A_corrupt_snapshot_costs_that_snapshot_and_not_the_history()
+    {
+        var repo = Repo();
+        var list = await repo.CreateAsync("Readable", TwoMods());
+        await repo.SnapshotAsync(list, "apply");
+
+        await File.WriteAllTextAsync(
+            Path.Combine(repo.SnapshotDirectory(list.Id), "broken.json"), "\0\0\0not json");
+
+        var snapshots = repo.ListSnapshots(list.Id);
+
+        snapshots.Should().HaveCount(1, "the readable snapshot still lists");
+
+        var act = async () => await repo.SnapshotAsync(list, "apply");
+        await act.Should().NotThrowAsync("Prune runs inside SnapshotAsync and reads the same folder");
+    }
 }

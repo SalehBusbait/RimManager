@@ -53,10 +53,40 @@ public sealed class ModlistRepository
                      .Where(e => !e.IsDirectory
                                  && e.FullPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase)))
         {
-            if (_store.Load(entry.FullPath) is { } list) result.Add(list);
+            if (TryLoad(() => _store.Load(entry.FullPath)) is { } list) result.Add(list);
         }
 
         return result.OrderBy(l => l.Name, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    /// <summary>
+    /// Reads one document for a LISTING, where an unreadable file is one row lost and
+    /// nothing more.
+    /// <para>
+    /// A listing is the wrong place to raise a corrupt-file error: <c>List()</c> runs
+    /// inside <c>EnsureDefaultAsync</c> on every startup, and <c>ListSnapshots()</c> runs
+    /// inside <c>Prune</c>, which runs inside <c>SnapshotAsync</c> — so a single truncated
+    /// file used to stop the app opening, or stop new snapshots being taken, on the
+    /// strength of one row nobody needed. Snapshots are the sharpest case: each is written
+    /// once to a fresh name, and <c>AtomicWriteAsync</c> only writes a .bak when the target
+    /// already exists, so a snapshot has no backup to recover from and the recovery chain
+    /// can only ever end in a throw.
+    /// </para>
+    /// <para>
+    /// Asking for a document BY ID still throws — there the file is the answer to the
+    /// question, and silence would be a lie.
+    /// </para>
+    /// </summary>
+    private static T? TryLoad<T>(Func<T?> load) where T : class
+    {
+        try
+        {
+            return load();
+        }
+        catch (PersistenceException)
+        {
+            return null;
+        }
     }
 
     public Modlist? Get(string id) => _store.Load(FileFor(id));
@@ -259,7 +289,7 @@ public sealed class ModlistRepository
                      .Where(e => !e.IsDirectory
                                  && e.FullPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase)))
         {
-            if (_snapshots.Load(entry.FullPath) is { } s) result.Add(s);
+            if (TryLoad(() => _snapshots.Load(entry.FullPath)) is { } s) result.Add(s);
         }
 
         return result.OrderByDescending(s => s.TakenUtc).ToList();

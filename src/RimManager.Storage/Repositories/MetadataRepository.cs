@@ -19,6 +19,28 @@ public sealed class MetadataRepository
     private readonly JsonDocumentStore<CategorySet> _categories;
     private readonly JsonDocumentStore<ModMetadataSet> _modMeta;
 
+    /// <summary>
+    /// Serialises every read-modify-write of <c>modmeta.json</c>.
+    /// <para>
+    /// Without it the saves overlap, and both of <c>SerialWriter</c>'s failures follow.
+    /// Quietly: every save here re-reads the whole document, applies one mod's change and
+    /// writes it all back, so a save that read before another landed writes back a
+    /// snapshot that never saw it and the newer entry is gone. Loudly: two atomic writes
+    /// racing on one file collide inside <c>File.Replace</c> — the crash that put tags
+    /// behind <c>SerialWriter</c> in the first place. Mod info fires this on note
+    /// LostFocus and on every favourite flip, without awaiting, so overlap is the normal
+    /// case rather than the unlucky one.
+    /// </para>
+    /// <para>
+    /// Static rather than per instance: the hub mints a fresh repository on every scan
+    /// (<c>WorkspaceService.Metadata()</c> returns a new one), so an instance gate would
+    /// not cover a note still being written when a rescan swaps the instance out.
+    /// Serialising unrelated roots costs nothing measurable — these writes happen at
+    /// human speed.
+    /// </para>
+    /// </summary>
+    private static readonly SemaphoreSlim ModMetaGate = new(1, 1);
+
     public MetadataRepository(IFileSystem fs, string? root = null)
     {
         root ??= AppPaths.Root;
@@ -47,7 +69,24 @@ public sealed class MetadataRepository
         _categories.SaveAsync(_categoriesFile, categories, ct: ct);
 
     public ModMetadataSet LoadModMetadata() => _modMeta.Load(_modMetaFile) ?? ModMetadataSet.Empty;
-    public Task SaveModMetadataAsync(ModMetadataSet meta, CancellationToken ct = default) =>
+
+    /// <summary>Replaces the whole document. Gated, so it cannot race a per-mod save.</summary>
+    public async Task SaveModMetadataAsync(ModMetadataSet meta, CancellationToken ct = default)
+    {
+        await ModMetaGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await WriteModMetadataAsync(meta, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            ModMetaGate.Release();
+        }
+    }
+
+    /// <summary>The ungated write, for callers that already hold <see cref="ModMetaGate"/>.
+    /// SemaphoreSlim is not reentrant — taking it twice deadlocks the save.</summary>
+    private Task WriteModMetadataAsync(ModMetadataSet meta, CancellationToken ct) =>
         _modMeta.SaveAsync(_modMetaFile, meta, ct: ct);
 
     /// <summary>Returns the metadata for one mod (keyed by canonical packageId), or empty.</summary>
@@ -57,10 +96,21 @@ public sealed class MetadataRepository
     /// <summary>Sets (or clears, when empty) the metadata for one mod and persists.</summary>
     public async Task SetMetadataAsync(ModId packageId, ModMetadata metadata, CancellationToken ct = default)
     {
-        var current = LoadModMetadata().Entries;
-        var updated = metadata.IsEmpty
-            ? current.Remove(packageId.Value)
-            : current.SetItem(packageId.Value, metadata);
-        await SaveModMetadataAsync(new ModMetadataSet(updated), ct).ConfigureAwait(false);
+        await ModMetaGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            // The read is INSIDE the gate, and that is the whole fix. Read outside it and
+            // a second save reads a document that predates the first, then writes it all
+            // back — losing the entry the first save had just added.
+            var current = LoadModMetadata().Entries;
+            var updated = metadata.IsEmpty
+                ? current.Remove(packageId.Value)
+                : current.SetItem(packageId.Value, metadata);
+            await WriteModMetadataAsync(new ModMetadataSet(updated), ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            ModMetaGate.Release();
+        }
     }
 }
