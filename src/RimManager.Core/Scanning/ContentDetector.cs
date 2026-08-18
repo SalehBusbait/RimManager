@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Text.RegularExpressions;
 using RimManager.Core.Abstractions;
 using RimManager.Core.Domain;
@@ -17,9 +18,9 @@ public static partial class ContentDetector
 
     /// <summary>
     /// Detects content across the folders a mod actually loads for the active game
-    /// version. If the mod ships <c>LoadFolders.xml</c> (~38% do) that is
-    /// authoritative; otherwise we union the mod root with per-version subfolders
-    /// (domain primer §3). <paramref name="activeMajorMinor"/> (e.g. <c>1.6</c>)
+    /// version. If the mod ships <c>LoadFolders.xml</c> (~38% do) that is authoritative;
+    /// otherwise the game's default layout applies — one version folder, plus
+    /// <c>Common</c>, plus the root. <paramref name="activeMajorMinor"/> (e.g. <c>1.6</c>)
     /// scopes both paths; when null, all versions/subfolders are considered.
     /// </summary>
     public static ContentFlags Detect(IFileSystem fs, string modRoot, string? activeMajorMinor = null)
@@ -51,18 +52,25 @@ public static partial class ContentDetector
     public static IReadOnlyList<string> LoadedDirectories(IFileSystem fs, string modRoot, string? activeMajorMinor) =>
         ContentDirectories(fs, modRoot, activeMajorMinor).ToList();
 
-    /// <summary>The absolute directories whose content applies for the active version.</summary>
+    /// <summary>
+    /// The absolute directories whose content applies for the active version, in the
+    /// game's own order (chosen version folder, then <c>Common</c>, then the root).
+    /// <para>
+    /// This mirrors <c>Verse.ModContentPack.InitLoadFolders</c>, read out of the shipped
+    /// <c>Assembly-CSharp.dll</c> rather than inferred: guessing here is not free, because
+    /// every consumer of this list — the content badges, the Harmony analyzer, the Def,
+    /// patch and texture collision analyzers — reports on folders it believes the game
+    /// loads. Guess too narrow and conflicts go undetected; too wide and the app invents
+    /// conflicts in content the game never reads.
+    /// </para>
+    /// </summary>
     private static IEnumerable<string> ContentDirectories(IFileSystem fs, string modRoot, string? activeMajorMinor)
     {
         var loadFoldersPath = Path.Combine(modRoot, "LoadFolders.xml");
         if (fs.FileExists(loadFoldersPath))
         {
             var loadFolders = LoadFolders.Parse(fs.ReadAllText(loadFoldersPath));
-
-            var relative =
-                activeMajorMinor is not null && loadFolders.HasVersion(activeMajorMinor)
-                    ? loadFolders.FoldersFor(activeMajorMinor)
-                    : loadFolders.AllFolders();
+            var relative = LoadFolderEntriesFor(loadFolders, activeMajorMinor);
 
             if (relative.Length > 0)
             {
@@ -73,15 +81,111 @@ public static partial class ContentDetector
 
                 yield break; // LoadFolders.xml is authoritative
             }
-            // No entry for this version -> fall through to the heuristic below.
+            // Nothing it defines applies -> the default layout below, as the game does.
         }
 
-        // Heuristic: root plus version-named subfolders.
-        yield return modRoot;
-        foreach (var versionDir in VersionSubfolders(fs, modRoot, activeMajorMinor))
+        foreach (var versionDir in DefaultVersionFolders(fs, modRoot, activeMajorMinor))
         {
             yield return versionDir;
         }
+
+        // Common is not a mod-author convention: the game appends it to every mod whose
+        // folder exists, whichever version folder was picked (CommonFolderName).
+        var common = Path.Combine(modRoot, CommonFolderName);
+        if (fs.DirectoryExists(common)) yield return common;
+
+        yield return modRoot;
+    }
+
+    private const string CommonFolderName = "Common";
+
+    /// <summary>
+    /// Which <c>LoadFolders.xml</c> entry applies: the running version's own, else the
+    /// highest defined version at or below it, else <c>default</c>. Unioning every entry
+    /// — the previous behaviour — reports content from other versions as if it loaded.
+    /// </summary>
+    /// <remarks>
+    /// The game orders the fallback candidates as STRINGS, which will pick <c>1.9</c>
+    /// over <c>1.10</c> if Ludeon ever ships a two-digit minor. We order numerically:
+    /// the intent is unambiguous and the divergence is unreachable today.
+    /// </remarks>
+    private static ImmutableArray<string> LoadFolderEntriesFor(
+        LoadFolders loadFolders, string? activeMajorMinor)
+    {
+        // Version unknown: keep the widest reading rather than inventing a version.
+        if (activeMajorMinor is null) return loadFolders.AllFolders();
+
+        if (loadFolders.HasVersion(activeMajorMinor)) return loadFolders.FoldersFor(activeMajorMinor);
+
+        if (ParseVersion(activeMajorMinor) is { } active)
+        {
+            var best = loadFolders.Versions
+                .Select(v => (Name: v, Version: ParseVersion(v)))
+                .Where(v => v.Version is not null && v.Version <= active)
+                .OrderByDescending(v => v.Version)
+                .Select(v => v.Name)
+                .FirstOrDefault();
+
+            if (best is not null) return loadFolders.FoldersFor(best);
+        }
+
+        return loadFolders.FoldersFor("default");
+    }
+
+    /// <summary>
+    /// The version folder the game would load when there is no usable
+    /// <c>LoadFolders.xml</c>: the exact match if it exists, otherwise the best of the
+    /// version-named subfolders — highest at or below the running version, or, when every
+    /// folder is newer, the lowest of those (the game loads SOMETHING rather than nothing).
+    /// Exactly one is chosen, never a union.
+    /// </summary>
+    private static IEnumerable<string> DefaultVersionFolders(
+        IFileSystem fs, string modRoot, string? activeMajorMinor)
+    {
+        // Version unknown: every version subfolder is in play, as before.
+        if (activeMajorMinor is null)
+        {
+            foreach (var dir in VersionSubfolders(fs, modRoot)) yield return dir.Path;
+            yield break;
+        }
+
+        var exact = Path.Combine(modRoot, activeMajorMinor);
+        if (fs.DirectoryExists(exact))
+        {
+            yield return exact;
+            yield break;
+        }
+
+        if (ParseVersion(activeMajorMinor) is not { } active) yield break;
+
+        var candidates = VersionSubfolders(fs, modRoot).OrderBy(v => v.Version).ToList();
+        if (candidates.Count == 0) yield break;
+
+        var atOrBelow = candidates.Where(c => c.Version <= active).ToList();
+        yield return atOrBelow.Count > 0 ? atOrBelow[^1].Path : candidates[0].Path;
+    }
+
+    private static IEnumerable<(string Path, Version Version)> VersionSubfolders(
+        IFileSystem fs, string modRoot)
+    {
+        foreach (var entry in fs.EnumerateEntries(modRoot))
+        {
+            if (!entry.IsDirectory) continue;
+
+            var name = Path.GetFileName(entry.FullPath.TrimEnd('/', '\\'));
+            if (ParseVersion(name) is { } version) yield return (entry.FullPath, version);
+        }
+    }
+
+    /// <summary>A <c>major.minor</c> folder or element name, or null when it is neither.</summary>
+    private static Version? ParseVersion(string? name)
+    {
+        if (name is null) return null;
+
+        var trimmed = name.TrimStart('v', 'V').Trim();
+        return VersionFolderRegex().IsMatch(trimmed) && Version.TryParse(trimmed, out var version)
+            ? version
+            : null;
     }
 
     private static string ResolveLoadFolder(string modRoot, string relative)
@@ -91,18 +195,6 @@ public static partial class ContentDetector
         return Path.Combine(modRoot, trimmed.TrimStart(Path.DirectorySeparatorChar));
     }
 
-    private static IEnumerable<string> VersionSubfolders(IFileSystem fs, string modRoot, string? activeMajorMinor)
-    {
-        foreach (var entry in fs.EnumerateEntries(modRoot))
-        {
-            if (!entry.IsDirectory) continue;
-            var name = Path.GetFileName(entry.FullPath.TrimEnd('/', '\\'));
-            if (!VersionFolderRegex().IsMatch(name)) continue;
-            if (activeMajorMinor is not null && !string.Equals(name, activeMajorMinor, StringComparison.Ordinal))
-                continue;
-            yield return entry.FullPath;
-        }
-    }
 
     private static ContentFlags DetectIn(IFileSystem fs, string baseDir)
     {
