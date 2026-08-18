@@ -503,6 +503,7 @@ public sealed partial class MainWindowViewModel
         ShortcutTable.ApplyToGame => RequestApplyCommand,
         ShortcutTable.CheckUpdates => CheckUpdatesCommand,
         ShortcutTable.ScanConflicts => AnalyzeConflictsCommand,
+        ShortcutTable.AnalyzeCrashLog => OpenCrashLogCommand,
         // Tools ▸ Validate now rendered greyed while the Warnings tab's Revalidate
         // button ran this very command — the id was simply never joined up.
         ShortcutTable.ValidateNow => RevalidateCommand,

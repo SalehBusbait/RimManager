@@ -122,6 +122,7 @@ public static class ShortcutTable
     public const string SortLoadOrder = "tools.sort";
     public const string ValidateNow = "tools.validate";
     public const string ScanConflicts = "tools.scan-conflicts";
+    public const string AnalyzeCrashLog = "tools.analyze-log";
     public const string ApplyToGame = "tools.apply";
     public const string ApplyAndLaunch = "tools.apply-launch";
     public const string LaunchOnly = "tools.launch";
@@ -183,6 +184,10 @@ public static class ShortcutTable
         new(ApplyAndLaunch, "Apply and launch RimWorld", ShortcutGroup.Actions, KeyMod.Primary, "Return"),
         new(ValidateNow, "Validate now", ShortcutGroup.Actions, KeyMod.Primary, "R"),
         new(ScanConflicts, "Scan conflicts", ShortcutGroup.Actions, KeyMod.Primary | KeyMod.Shift, "C"),
+        // No accelerator: this is reached for after a crash, not during a session, and
+        // the Actions group is dense enough that one more chord would cost more in the
+        // shortcut sheet than it saves anyone.
+        new(AnalyzeCrashLog, "Analyze game log…", ShortcutGroup.Actions, KeyMod.None, string.Empty),
         new(CheckUpdates, "Check for mod updates", ShortcutGroup.Actions, KeyMod.Primary, "U"),
         new(RefreshFolders, "Refresh mod folders", ShortcutGroup.Actions, KeyMod.None, "F5"),
 

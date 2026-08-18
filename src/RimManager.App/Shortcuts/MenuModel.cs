@@ -152,6 +152,7 @@ public static class MenuModel
                 MenuRow.Item(ShortcutTable.SortAlphabetical)),
             MenuRow.Item(ShortcutTable.ValidateNow),
             MenuRow.Item(ShortcutTable.ScanConflicts),
+            MenuRow.Item(ShortcutTable.AnalyzeCrashLog),
             MenuRow.Separator,
             MenuRow.Item(ShortcutTable.ApplyToGame),
             MenuRow.Item(ShortcutTable.ApplyAndLaunch),

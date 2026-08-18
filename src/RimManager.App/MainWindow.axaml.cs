@@ -689,6 +689,11 @@ public partial class MainWindow : Window
         vm.RuleEditorRequested += editor =>
             new Views.Dialogs.RuleEditorWindow { DataContext = editor }.Show(this);
 
+        // Non-modal for the same reason as the rule editor: you read it WHILE acting on
+        // the list behind it — clicking a suspect selects that mod in the load order.
+        vm.CrashLogRequested += log =>
+            new Views.Dialogs.CrashLogWindow { DataContext = log }.Show(this);
+
         vm.AboutRequested += about =>
             new Views.Dialogs.AboutWindow { DataContext = about }.ShowDialog(this);
 

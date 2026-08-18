@@ -26,6 +26,19 @@ public sealed class InMemoryFileSystem : IFileSystem
         EnsureParentDirs(p);
     }
 
+    /// <summary>
+    /// Adds a file with an explicit write time, for the code that reads one. Without this
+    /// every file in the double is stamped with the clock's single "now", which makes any
+    /// test about ordering-by-age or "how long ago" vacuously true.
+    /// </summary>
+    public void AddFile(string path, string contents, DateTimeOffset writtenUtc)
+    {
+        AddFile(path, contents);
+        _writeTimes[Norm(path)] = writtenUtc;
+    }
+
+    private readonly Dictionary<string, DateTimeOffset> _writeTimes = new(StringComparer.Ordinal);
+
     private void EnsureParentDirs(string path)
     {
         var dir = path;
@@ -46,7 +59,9 @@ public sealed class InMemoryFileSystem : IFileSystem
         var p = Norm(path);
         if (_files.TryGetValue(p, out var bytes))
         {
-            return new FileEntry(p, IsDirectory: false, bytes.Length, _clock.UtcNow);
+            return new FileEntry(
+                p, IsDirectory: false, bytes.Length,
+                _writeTimes.TryGetValue(p, out var written) ? written : _clock.UtcNow);
         }
 
         return _dirs.Contains(p)

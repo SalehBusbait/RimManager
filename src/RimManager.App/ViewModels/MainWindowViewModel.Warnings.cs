@@ -16,6 +16,7 @@ using RimManager.App.Services;
 using RimManager.App.Themes;
 using RimManager.Core.Domain;
 using RimManager.Core.Git;
+using RimManager.Core.Locators;
 using RimManager.Core.Parsing;
 using RimManager.Core.Sharing;
 using RimManager.Core.Rules;
@@ -28,6 +29,7 @@ using RimManager.Core.Writing;
 using RimManager.Integrations.SteamCmd;
 using RimManager.Integrations.Steamworks;
 using RimManager.Storage;
+using RimManager.Storage.Analysis;
 using RimManager.Storage.Repositories;
 
 namespace RimManager.App.ViewModels;
@@ -550,6 +552,62 @@ public sealed partial class MainWindowViewModel
 
         editor.Initialise();
         RuleEditorRequested?.Invoke(editor);
+    }
+
+    /// <summary>
+    /// Puts text on the clipboard and says so. The same seven lines appear inline at four
+    /// other copy sites in this hub; this is not a refactor of those, it is a refusal to
+    /// add a fifth.
+    /// </summary>
+    private async Task CopyTextAsync(string text)
+    {
+        if (Application.Current?.ApplicationLifetime
+            is Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime
+            { MainWindow.Clipboard: { } clipboard })
+        {
+            var transfer = new Avalonia.Input.DataTransfer();
+            transfer.Add(Avalonia.Input.DataTransferItem.Create(
+                Avalonia.Input.DataFormat.Text, text));
+            await clipboard.SetDataAsync(transfer);
+            StatusText = "Copied the crash-log report.";
+        }
+    }
+
+    /// <summary>Raised so the view owns the window; the analysis is NON-modal.</summary>
+    public event Action<CrashLogViewModel>? CrashLogRequested;
+
+    /// <summary>
+    /// Tools ▸ Analyze game log… — "which mod broke my game", the question every RimWorld
+    /// player asks after a crash and the one reason to keep another manager installed.
+    /// <para>
+    /// The ranking engine has been here and unit-tested since the spec, reachable from
+    /// nothing at all. This opens the door on it. The window gets DELEGATES rather than the
+    /// workspace: the read plus Cecil over every active mod's assemblies is a conflict
+    /// scan's worth of work, so it goes through Task.Run here where the hub already owns
+    /// that decision, and the view model stays constructible without any of it.
+    /// </para>
+    /// </summary>
+    [RelayCommand]
+    private void OpenCrashLog()
+    {
+        if (_byId.IsEmpty)
+        {
+            StatusText = "Nothing scanned yet — the log analysis needs a mod list to blame.";
+            return;
+        }
+
+        var active = ActiveRows.OfType<ModRowViewModel>().Select(r => r.Mod).ToList();
+        var version = _gameMajorMinor;
+
+        var window = new CrashLogViewModel(
+            CrashLogLocator.Candidates(_workspace.FileSystem, _installPaths?.ConfigDir),
+            path => Task.Run(() => CrashLogAnalyzer.Analyze(
+                _workspace.FileSystem.ReadAllText(path), active, _workspace.FileSystem, version)),
+            () => _fileDialogs.OpenAsync("Open a RimWorld log", "log", "txt"),
+            RevealByPackageId,
+            CopyTextAsync);
+
+        CrashLogRequested?.Invoke(window);
     }
 
     /// <summary>Help ▸ About. Raised so the view owns the window (2i-9).</summary>
