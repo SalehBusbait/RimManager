@@ -7,6 +7,31 @@ namespace RimManager.Core.Parsing;
 /// <summary>Parses <c>ModsConfig.xml</c> (root <c>ModsConfigData</c>) into a <see cref="ModsConfig"/>.</summary>
 public static class ModsConfigParser
 {
+    /// <summary>
+    /// Parses, or reports failure without throwing. For the load path, where a mangled
+    /// <c>ModsConfig.xml</c> must cost the game's ORDER and nothing else.
+    /// <para>
+    /// Null on failure, deliberately — never an empty <see cref="ModsConfig"/>. An empty
+    /// one is a confident claim that the game has no active mods, which the drift check
+    /// would read as the user having removed all of them; null says "unknown", which is
+    /// the truth and a state the app already handles, because the file is also allowed
+    /// not to exist.
+    /// </para>
+    /// </summary>
+    public static bool TryParse(string xml, out ModsConfig? config)
+    {
+        try
+        {
+            config = Parse(xml);
+            return true;
+        }
+        catch (Exception ex) when (ex is System.Xml.XmlException or FormatException)
+        {
+            config = null;
+            return false;
+        }
+    }
+
     public static ModsConfig Parse(string xml)
     {
         var doc = XDocument.Parse(xml);

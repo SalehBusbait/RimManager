@@ -42,12 +42,23 @@ public sealed class ModScanner
         var work = new List<(ModSourceRoot Root, string[] Folders)>();
         foreach (var root in roots)
         {
-            if (!_fs.DirectoryExists(root.Path))
+            try
             {
-                continue;
-            }
+                // The existence probe is inside the try as well: on a path the process
+                // cannot traverse, asking whether it exists is itself refused.
+                if (!_fs.DirectoryExists(root.Path)) continue;
 
-            work.Add((root, [.. _fs.EnumerateEntries(root.Path).Where(e => e.IsDirectory).Select(e => e.FullPath)]));
+                work.Add((root,
+                    [.. _fs.EnumerateEntries(root.Path).Where(e => e.IsDirectory).Select(e => e.FullPath)]));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A root we cannot list is one root's worth of loss. It used to be all of
+                // them: the exception left Scan entirely and the app reported "Could not
+                // read the mod folders" over an empty window.
+                warnings.Add(new ModWarning(WarningSeverity.Error, "scan.root-failed",
+                    $"Could not list {root.Path}: {ex.Message}"));
+            }
         }
 
         var total = work.Sum(w => w.Folders.Length);
@@ -58,7 +69,24 @@ public sealed class ModScanner
         {
             foreach (var folder in folders)
             {
-                var mod = ScanModFolder(folder, root.Source, activeMajorMinor, warnings);
+                // The whole folder, not just its About.xml read. Everything under here
+                // touches the disk — FindAboutXml enumerates, ContentDetector walks the
+                // load folders, RefineSource probes for .git — and any of it can hit a
+                // permission-denied directory, a dead network path or a sharing violation
+                // while Steam rewrites the mod underneath us. One folder is the right
+                // blast radius; the library is not.
+                Mod? mod;
+                try
+                {
+                    mod = ScanModFolder(folder, root.Source, activeMajorMinor, warnings);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    warnings.Add(new ModWarning(WarningSeverity.Error, "scan.folder-failed",
+                        $"Could not read {folder}: {ex.Message}"));
+                    mod = null;
+                }
+
                 if (mod is not null) found.Add(mod);
 
                 done++;
@@ -98,8 +126,11 @@ public sealed class ModScanner
         {
             meta = AboutXmlParser.Parse(_fs.ReadAllText(aboutPath));
         }
-        catch (IOException ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            // UnauthorizedAccessException does NOT derive from IOException, so the
+            // permission-denied case — the one this project has actually seen in the wild —
+            // walked straight past this catch for as long as it existed.
             scanWarnings.Add(new ModWarning(WarningSeverity.Error, "scan.read-failed",
                 $"Could not read {aboutPath}: {ex.Message}"));
             return null;
